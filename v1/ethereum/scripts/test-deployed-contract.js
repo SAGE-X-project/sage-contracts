@@ -3,6 +3,7 @@ import hre from 'hardhat';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { newSecp256k1Key } from '../test/helpers/keyProof.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -62,15 +63,15 @@ async function main() {
   console.log('TEST 2: Agent 등록 (Commit-Reveal 패턴)');
   console.log('================================================================================\n');
 
-  // Generate random public key (33 bytes for compressed ECDSA)
-  // Note: In production, this would be the agent's actual public key
-  const publicKey = network.ethers.randomBytes(33);
+  // Generate an agent key (65-byte uncompressed secp256k1 public key)
+  const agentKey = newSecp256k1Key();
+  const publicKey = agentKey.publicKey;
   // Use timestamp to create unique DID for each test run
   const uniqueId = `${user1.address.toLowerCase()}_${Date.now()}`;
   const agentDID = `did:sage:ethereum:${uniqueId}`;
 
   console.log(' Generated Test Key:');
-  console.log(`   Public Key: ${network.ethers.hexlify(publicKey).slice(0, 22)}...`);
+  console.log(`   Public Key: ${publicKey.slice(0, 22)}...`);
   console.log(`   Agent Owner: ${user1.address}`);
   console.log(`   Agent DID: ${agentDID}\n`);
 
@@ -106,13 +107,8 @@ async function main() {
   // Step 2: Reveal
   console.log('\n Step 2: Reveal and Register');
 
-  // Sign with ECDSA - must match contract's expected message format
-  // Message format: keccak256("SAGE Agent Registration:" + chainId + registryAddress + signerAddress)
-  const message = network.ethers.solidityPackedKeccak256(
-    ['string', 'uint256', 'address', 'address'],
-    ['SAGE Agent Registration:', chainId, registryAddress, user1.address]
-  );
-  const signature = await user1.signMessage(network.ethers.getBytes(message));
+  // Proof of possession: the agent key signs SHA-256("SAGE-PoP:" || DID || ":" || hex(publicKey))
+  const signature = agentKey.prove(agentDID);
 
   const params = {
     did: agentDID,

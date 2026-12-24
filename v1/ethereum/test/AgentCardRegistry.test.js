@@ -15,8 +15,9 @@
  */
 
 import { expect } from "chai";
-import { parseEther, keccak256, AbiCoder, Wallet, ZeroAddress } from "ethers";
+import { parseEther, keccak256, AbiCoder, ZeroAddress } from "ethers";
 import { network } from "hardhat";
+import { deployRegistry, newEd25519Key, newSecp256k1Key, signX25519Ownership } from "./helpers/keyProof.js";
 
 // Initialize ethers from network connection
 const { ethers } = await network.connect();
@@ -30,7 +31,7 @@ describe("AgentCardRegistry", function () {
   let validDID1, validDID2, validDID3;
   let validKey1, validKey2, validKey3;
   let validSig1, validSig2, validSig3;
-  let wallet1, wallet2, wallet3;
+  let agentKey1, agentKey2, agentKey3;
   let chainId, registryAddress;
 
   const STAKE = parseEther("0.01");
@@ -77,65 +78,37 @@ describe("AgentCardRegistry", function () {
     await ethers.provider.send("evm_mine");
   }
 
-  // Helper function to create signature
-  async function createSignature(signer) {
-    const message = ethers.solidityPackedKeccak256(
-      ["string", "uint256", "address", "address"],
-      ["SAGE Agent Registration:", chainId, registryAddress, signer.address]
-    );
-    return await signer.signMessage(ethers.getBytes(message));
-  }
-
   // Helper function to create X25519 ownership signature
-  async function createX25519Signature(signer, x25519Key) {
-    const message = ethers.solidityPackedKeccak256(
-      ["string", "bytes", "uint256", "address", "address"],
-      [
-        "SAGE X25519 Ownership:",
-        x25519Key,
-        chainId,
-        registryAddress,
-        signer.address,
-      ]
-    );
-    return await signer.signMessage(ethers.getBytes(message));
-  }
+  const createX25519Signature = (signer, x25519Key) =>
+    signX25519Ownership(signer, x25519Key, chainId, registryAddress);
 
   beforeEach(async function () {
     [owner, user1, user2, attacker] = await ethers.getSigners();
 
-    // Deploy AgentCardVerifyHook
-    const Hook = await ethers.getContractFactory("AgentCardVerifyHook");
-    hook = await Hook.deploy();
-    await hook.waitForDeployment();
-
-    // Deploy AgentCardRegistry
-    const Registry = await ethers.getContractFactory("AgentCardRegistry");
-    registry = await Registry.deploy(await hook.getAddress());
-    await registry.waitForDeployment();
+    ({ hook, registry } = await deployRegistry(ethers));
 
     // Store chain info
     chainId = (await ethers.provider.getNetwork()).chainId;
     registryAddress = await registry.getAddress();
 
-    // Create test wallets for key generation
-    wallet1 = Wallet.createRandom();
-    wallet2 = Wallet.createRandom();
-    wallet3 = Wallet.createRandom();
+    // Create agent keys
+    agentKey1 = newSecp256k1Key();
+    agentKey2 = newSecp256k1Key();
+    agentKey3 = newSecp256k1Key();
 
     // Generate test data
     validDID1 = `did:sage:ethereum:${user1.address.toLowerCase()}`;
     validDID2 = `did:sage:ethereum:${user2.address.toLowerCase()}`;
     validDID3 = `did:sage:ethereum:${attacker.address.toLowerCase()}`;
 
-    validKey1 = wallet1.publicKey;
-    validKey2 = wallet2.publicKey;
-    validKey3 = wallet3.publicKey;
+    validKey1 = agentKey1.publicKey;
+    validKey2 = agentKey2.publicKey;
+    validKey3 = agentKey3.publicKey;
 
-    // Sign ownership proofs
-    validSig1 = await createSignature(user1);
-    validSig2 = await createSignature(user2);
-    validSig3 = await createSignature(attacker);
+    // Key proofs, each for the DID of the agent that lists the key
+    validSig1 = agentKey1.prove(validDID1);
+    validSig2 = agentKey2.prove(validDID2);
+    validSig3 = agentKey3.prove(validDID3);
   });
 
   // ========================================================================
@@ -460,10 +433,10 @@ describe("AgentCardRegistry", function () {
       const sigs = [];
 
       for (let i = 0; i < 10; i++) {
-        const wallet = Wallet.createRandom();
-        keys.push(wallet.publicKey);
+        const key = newSecp256k1Key();
+        keys.push(key.publicKey);
         types.push(0); // ECDSA
-        sigs.push(await createSignature(user1));
+        sigs.push(key.prove(validDID1));
       }
 
       await commitAndAdvanceTime(user1, validDID1, keys, salt);
@@ -512,10 +485,10 @@ describe("AgentCardRegistry", function () {
       const sigs = [];
 
       for (let i = 0; i < 11; i++) {
-        const wallet = Wallet.createRandom();
-        keys.push(wallet.publicKey);
+        const key = newSecp256k1Key();
+        keys.push(key.publicKey);
         types.push(0);
-        sigs.push(await createSignature(user1));
+        sigs.push(key.prove(validDID1));
       }
 
       await commitAndAdvanceTime(user1, validDID1, keys, salt);
@@ -555,8 +528,9 @@ describe("AgentCardRegistry", function () {
 
     it("R3.2.6: Should support Ed25519 keys", async function () {
       const salt = ethers.randomBytes(32);
-      const ed25519Key = "0x" + "a".repeat(64); // 32 bytes
-      const ed25519Sig = "0x" + "b".repeat(128); // 64 bytes
+      const agentKey = newEd25519Key();
+      const ed25519Key = agentKey.publicKey;
+      const ed25519Sig = agentKey.prove(validDID1);
 
       await commitAndAdvanceTime(user1, validDID1, [ed25519Key], salt);
 
@@ -611,7 +585,8 @@ describe("AgentCardRegistry", function () {
       const salt = ethers.randomBytes(32);
 
       const ecdsaKey = validKey1;
-      const ed25519Key = "0x" + "a".repeat(64);
+      const agentKey = newEd25519Key();
+      const ed25519Key = agentKey.publicKey;
       const x25519Key = "0x" + "c".repeat(64);
 
       // Create proper X25519 ownership signature
@@ -621,7 +596,7 @@ describe("AgentCardRegistry", function () {
       const types = [0, 1, 2];
       const sigs = [
         validSig1,
-        "0x" + "b".repeat(128),
+        agentKey.prove(validDID1),
         x25519Sig, // ✅ Use proper ECDSA ownership signature
       ];
 
@@ -662,7 +637,7 @@ describe("AgentCardRegistry", function () {
 
       await expect(
         registry.connect(user1).registerAgentWithParams(params)
-      ).to.be.revertedWith("Invalid ECDSA signature");
+      ).to.be.revertedWith("Invalid ECDSA key proof");
     });
 
     it("R3.2.10: Should store all keys correctly", async function () {
@@ -670,7 +645,7 @@ describe("AgentCardRegistry", function () {
 
       const keys = [validKey1, validKey2];
       const types = [0, 0];
-      const sigs = [validSig1, validSig1]; // Both signed by user1
+      const sigs = [validSig1, agentKey2.prove(validDID1)];
 
       await commitAndAdvanceTime(user1, validDID1, keys, salt);
 
@@ -747,7 +722,7 @@ describe("AgentCardRegistry", function () {
         "Test Agent 2",
         [validKey1], // Reusing key1
         [0],
-        [validSig2],
+        [agentKey1.prove(validDID2)], // valid for the second DID, so only the reuse is refused
         salt2
       );
 
@@ -784,8 +759,8 @@ describe("AgentCardRegistry", function () {
     });
 
     it("R3.3.1: Should add new key successfully", async function () {
-      // Create signature for user1 (key owner)
-      const sig = await createSignature(user1);
+      // Key proof for the DID of the agent
+      const sig = agentKey2.prove(validDID1);
 
       await expect(
         registry.connect(user1).addKey(
@@ -803,18 +778,16 @@ describe("AgentCardRegistry", function () {
     it("R3.3.2: Should reject addKey if max keys reached", async function () {
       // Add 9 more keys (total 10)
       for (let i = 0; i < 9; i++) {
-        const wallet = Wallet.createRandom();
-        const sig = await createSignature(user1);
+        const key = newSecp256k1Key();
 
-        await registry.connect(user1).addKey(agentId, wallet.publicKey, 0, sig);
+        await registry.connect(user1).addKey(agentId, key.publicKey, 0, key.prove(validDID1));
       }
 
       // Try to add 11th key
-      const wallet11 = Wallet.createRandom();
-      const sig11 = await createSignature(user1);
+      const key11 = newSecp256k1Key();
 
       await expect(
-        registry.connect(user1).addKey(agentId, wallet11.publicKey, 0, sig11)
+        registry.connect(user1).addKey(agentId, key11.publicKey, 0, key11.prove(validDID1))
       ).to.be.revertedWith("Max keys reached");
     });
 
@@ -823,7 +796,7 @@ describe("AgentCardRegistry", function () {
 
       await expect(
         registry.connect(user1).addKey(agentId, validKey2, 0, wrongSig)
-      ).to.be.revertedWith("Invalid ECDSA signature");
+      ).to.be.revertedWith("Invalid ECDSA key proof");
     });
 
     it("R3.3.4: Should only allow owner to add key", async function () {
@@ -834,7 +807,7 @@ describe("AgentCardRegistry", function () {
 
     it("R3.3.5: Should remove key successfully", async function () {
       // First add a second key
-      const sig = await createSignature(user1);
+      const sig = agentKey2.prove(validDID1);
       await registry.connect(user1).addKey(agentId, validKey2, 0, sig);
 
       // Now revoke first key
@@ -858,7 +831,7 @@ describe("AgentCardRegistry", function () {
 
     it("R3.3.7: Should only allow owner to revoke key", async function () {
       // Add second key first
-      const sig = await createSignature(user1);
+      const sig = agentKey2.prove(validDID1);
       await registry.connect(user1).addKey(agentId, validKey2, 0, sig);
 
       const keyHash1 = keccak256(validKey1);
@@ -872,7 +845,7 @@ describe("AgentCardRegistry", function () {
       // Manual key rotation: add new key, then revoke old key
 
       // Add new key
-      const sig = await createSignature(user1);
+      const sig = agentKey2.prove(validDID1);
       await registry.connect(user1).addKey(agentId, validKey2, 0, sig);
 
       const agent1 = await registry.getAgent(agentId);
@@ -892,7 +865,7 @@ describe("AgentCardRegistry", function () {
 
     it("R3.3.9: Should emit key operation events", async function () {
       // Test KeyAdded event
-      const sig = await createSignature(user1);
+      const sig = agentKey2.prove(validDID1);
       await expect(
         registry.connect(user1).addKey(agentId, validKey2, 0, sig)
       ).to.emit(registry, "KeyAdded");
@@ -1449,13 +1422,13 @@ describe("AgentCardRegistry", function () {
 
         // Attacker tries to register with victim's X25519 key
         const salt = ethers.randomBytes(32);
-        const attackerECDSAKey = wallet3.publicKey;
+        const attackerECDSAKey = validKey3;
 
         const keys = [attackerECDSAKey, victimX25519Key];
         const keyTypes = [0, 2];
 
         // Attacker signs with their own ECDSA key
-        const attackerECDSASig = await createSignature(attacker);
+        const attackerECDSASig = validSig3;
         const attackerX25519Sig = await createX25519Signature(
           attacker,
           victimX25519Key

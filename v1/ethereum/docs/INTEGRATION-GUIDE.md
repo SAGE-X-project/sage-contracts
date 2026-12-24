@@ -155,25 +155,23 @@ AgentCardRegistry supports **multi-key registration** with three key types:
 ### Step 1: Generate Key Pairs
 
 ```javascript
+const crypto = require("node:crypto");
 const ethers = require("ethers");
-const { randomBytes } = require("crypto");
 
-// Generate ECDSA key (Ethereum wallet)
-const ecdsaWallet = ethers.Wallet.createRandom();
-console.log("ECDSA Address:", ecdsaWallet.address);
-console.log("ECDSA Public Key:", ecdsaWallet.publicKey);
+const rawPublicKey = (pair) =>
+  ethers.hexlify(pair.publicKey.export({ type: "spki", format: "der" }).subarray(-32));
 
-// Generate Ed25519 key (use @noble/ed25519 or similar)
-// For demo purposes, generate 32-byte keys
-const ed25519PrivateKey = randomBytes(32);
-const ed25519PublicKey = randomBytes(32); // Use proper Ed25519 lib in production
+// ECDSA (secp256k1) agent key. The registry accepts only the 65-byte form 0x04 || X || Y.
+const ecdsaKey = ethers.Wallet.createRandom().signingKey;
+const ecdsaPublicKey = ecdsaKey.publicKey;
 
-// Generate X25519 key for HPKE/KME (use @noble/curves or similar)
-const x25519PrivateKey = randomBytes(32);
-const x25519PublicKey = randomBytes(32); // Use proper X25519 lib in production
+// Ed25519 agent key, 32-byte public key
+const ed25519Pair = crypto.generateKeyPairSync("ed25519");
+const ed25519PublicKey = rawPublicKey(ed25519Pair);
 
-console.log("Ed25519 Public Key:", "0x" + ed25519PublicKey.toString("hex"));
-console.log("X25519 Public Key (KME):", "0x" + x25519PublicKey.toString("hex"));
+// X25519 key for HPKE, 32-byte public key
+const x25519Pair = crypto.generateKeyPairSync("x25519");
+const x25519PublicKey = rawPublicKey(x25519Pair);
 ```
 
 ### Step 2: Commit Registration
@@ -226,11 +224,44 @@ async function commitAgentRegistration(
 
 ### Step 3: Wait and Reveal
 
+Each key needs a proof, in the order of `keys`:
+
+| Key type | Proof |
+|---|---|
+| ECDSA (0) | 65 bytes `r \|\| s \|\| v` over the proof digest, made with the key itself; `v` is 0 or 1 and `s` is low |
+| Ed25519 (1) | 64-byte signature over the 32-byte proof digest, made with the key itself |
+| X25519 (2) | EIP-191 signature of the account that sends the transaction |
+
+The proof digest is `SHA-256("SAGE-PoP:" || DID || ":" || hex(public key))` with lower-case hex and the DID
+exactly as it is registered (SAGE 0.9.0-draft.1.1, chapter 06 section 4). `addKey` needs the same proofs, and
+`updateKEMKey` needs the X25519 one.
+
 ```javascript
+const proofDigest = (did, publicKey) =>
+  ethers.sha256(ethers.toUtf8Bytes(`SAGE-PoP:${did}:${ethers.hexlify(publicKey).slice(2)}`));
+
+function proveEcdsa(did, signingKey) {
+  const { r, s, yParity } = signingKey.sign(proofDigest(did, signingKey.publicKey));
+  return ethers.concat([r, s, ethers.toBeHex(yParity, 1)]);
+}
+
+function proveEd25519(did, pair) {
+  const digest = ethers.getBytes(proofDigest(did, rawPublicKey(pair)));
+  return ethers.hexlify(crypto.sign(null, digest, pair.privateKey));
+}
+
+async function proveX25519(owner, publicKey, chainId, registryAddress) {
+  const message = ethers.solidityPackedKeccak256(
+    ["string", "bytes", "uint256", "address", "address"],
+    ["SAGE X25519 Ownership:", publicKey, chainId, registryAddress, owner.address]
+  );
+  return owner.signMessage(ethers.getBytes(message));
+}
+
 async function revealAgentRegistration(
   agentCardRegistry,
-  ecdsaWallet,
-  keys, // [ecdsaKey, ed25519Key, x25519Key]
+  owner, // the account that committed; it sends the transaction and owns the agent
+  keys, // [ecdsaPublicKey, ed25519PublicKey, x25519PublicKey]
   keyTypes, // [0, 1, 2] for ECDSA, Ed25519, X25519
   salt,
   agentDetails
@@ -241,34 +272,13 @@ async function revealAgentRegistration(
   // Prepare registration data
   const { did, name, description, endpoint, capabilities } = agentDetails;
 
-  // Create signatures for key ownership proofs
-  const signatures = [];
-
-  // 1. ECDSA signature (sign with ecdsaWallet)
-  const network = await ecdsaWallet.provider.getNetwork();
+  const { chainId } = await owner.provider.getNetwork();
   const registryAddress = await agentCardRegistry.getAddress();
-
-  const messageHash = ethers.keccak256(
-    ethers.AbiCoder.defaultAbiCoder().encode(
-      ["string", "uint256", "address", "address"],
-      [
-        "SAGE Agent Registration:",
-        network.chainId,
-        registryAddress,
-        ecdsaWallet.address,
-      ]
-    )
-  );
-
-  const ecdsaSignature = await ecdsaWallet.signMessage(ethers.getBytes(messageHash));
-  signatures.push(ecdsaSignature);
-
-  // 2. Ed25519 signature (placeholder - requires owner pre-approval)
-  // In production, use proper Ed25519 signing
-  signatures.push(ethers.hexlify(randomBytes(64))); // 64-byte Ed25519 signature
-
-  // 3. X25519 signature (not needed for encryption key)
-  signatures.push("0x"); // Empty signature for X25519
+  const signatures = [
+    proveEcdsa(did, ecdsaKey),
+    proveEd25519(did, ed25519Pair),
+    await proveX25519(owner, x25519PublicKey, chainId, registryAddress),
+  ];
 
   // Create RegistrationParams struct
   const params = {
@@ -284,7 +294,7 @@ async function revealAgentRegistration(
   };
 
   // Reveal registration
-  const tx = await agentCardRegistry.registerAgent(params);
+  const tx = await agentCardRegistry.registerAgentWithParams(params);
   const receipt = await tx.wait();
 
   // Extract agentId from AgentRegistered event
@@ -319,16 +329,13 @@ async function activateAgent(agentCardRegistry, agentId) {
 ### Complete Registration Example
 
 ```javascript
-async function registerAgent() {
-  // 1. Generate agent keys
-  const ecdsaWallet = ethers.Wallet.createRandom();
-  const ed25519PublicKey = randomBytes(32); // Use proper Ed25519 lib
-  const x25519PublicKey = randomBytes(32);  // Use proper X25519 lib (KME)
-
+// owner: a funded signer that sends the transactions and owns the agent
+async function registerAgent(agentCardRegistry, owner) {
+  // 1. Collect the public keys from step 1
   const keys = [
-    ecdsaWallet.publicKey,                    // ECDSA (65 bytes uncompressed)
-    ethers.hexlify(ed25519PublicKey),         // Ed25519 (32 bytes)
-    ethers.hexlify(x25519PublicKey),          // X25519 (32 bytes) - KME for HPKE
+    ecdsaPublicKey,    // ECDSA (65 bytes uncompressed)
+    ed25519PublicKey,  // Ed25519 (32 bytes)
+    x25519PublicKey,   // X25519 (32 bytes) - KME for HPKE
   ];
 
   const keyTypes = [0, 1, 2]; // ECDSA, Ed25519, X25519
@@ -351,14 +358,14 @@ async function registerAgent() {
     agentCardRegistry,
     agentDetails.did,
     keys,
-    ecdsaWallet.address,
-    ecdsaWallet
+    owner.address,
+    owner
   );
 
   // 4. Reveal registration
   const agentId = await revealAgentRegistration(
     agentCardRegistry,
-    ecdsaWallet,
+    owner,
     keys,
     keyTypes,
     salt,
@@ -370,7 +377,7 @@ async function registerAgent() {
     await activateAgent(agentCardRegistry, agentId);
   }, 3600000); // 1 hour
 
-  return { agentId, ecdsaWallet, keys };
+  return { agentId, keys };
 }
 ```
 

@@ -4,6 +4,7 @@ pragma solidity 0.8.20;
 import "./AgentCardStorage.sol";
 import "./AgentCardVerifyHook.sol";
 import "./erc-8004/interfaces/IERC8004IdentityRegistry.sol";
+import "./interfaces/IEd25519Verifier.sol";
 import "@openzeppelin/contracts/utils/Pausable.sol";
 import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import "@openzeppelin/contracts/access/Ownable2Step.sol";
@@ -15,6 +16,7 @@ import "@openzeppelin/contracts/access/Ownable2Step.sol";
  *
  * Features:
  * - Multi-key support (ECDSA, Ed25519, X25519)
+ * - Proof of possession for every signing key (SAGE 0.9.0-draft.1.1, chapter 06 section 4)
  * - Commit-reveal pattern (prevents front-running)
  * - Cross-chain replay protection
  * - Rate limiting and anti-Sybil
@@ -35,6 +37,13 @@ contract AgentCardRegistry is
     // ============ State Variables ============
 
     AgentCardVerifyHook public verifyHook;
+
+    /// @notice Verifies Ed25519 key proofs. It is immutable, so the owner cannot replace the check.
+    IEd25519Verifier public immutable ed25519Verifier;
+
+    /// @dev Half of the secp256k1 group order; a signature with a larger s is refused (low-S rule).
+    uint256 private constant SECP256K1_HALF_N =
+        0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D576E7357A4501DDFE92F46681B20A0;
 
     // Security parameters
     uint256 public registrationStake = 0.01 ether;
@@ -71,8 +80,10 @@ contract AgentCardRegistry is
 
     // ============ Constructor ============
 
-    constructor(address _verifyHook) Ownable(msg.sender) {
+    constructor(address _verifyHook, address _ed25519Verifier) Ownable(msg.sender) {
         require(_verifyHook != address(0), "Invalid hook address");
+        require(_ed25519Verifier.code.length > 0, "Invalid verifier address");
+        ed25519Verifier = IEd25519Verifier(_ed25519Verifier);
         verifyHook = AgentCardVerifyHook(_verifyHook);
     }
 
@@ -173,10 +184,9 @@ contract AgentCardRegistry is
 
             // Check key reuse
             require(!publicKeyUsed[keyHash], "Public key already used");
-            publicKeyUsed[keyHash] = true;
 
             // Verify key ownership
-            _verifyKeyOwnership(params.keyTypes[i], params.keys[i], params.signatures[i], msg.sender);
+            _verifyRegistrationKey(params, i);
 
             // Extract X25519 key for KEM (only one X25519 key allowed)
             if (params.keyTypes[i] == KeyType.X25519) {
@@ -184,16 +194,7 @@ contract AgentCardRegistry is
                 kemKey = params.keys[i];
             }
 
-            // Store key
-            agentKeys[keyHash] = AgentKey({
-                keyType: params.keyTypes[i],
-                keyData: params.keys[i],
-                signature: params.signatures[i],
-                verified: true,
-                registeredAt: block.timestamp
-            });
-
-            emit KeyAdded(agentId, keyHash, params.keyTypes[i], block.timestamp);
+            _storeKey(agentId, keyHash, params.keyTypes[i], params.keys[i], params.signatures[i]);
         }
 
         // 6. Store agent metadata
@@ -260,7 +261,7 @@ contract AgentCardRegistry is
      * @param agentId Agent identifier
      * @param keyData Public key bytes
      * @param keyType Key type (ECDSA, Ed25519, X25519)
-     * @param signature Ownership proof signature
+     * @param signature Proof for the key; see _verifyKeyOwnership
      */
     function addKey(
         bytes32 agentId,
@@ -273,34 +274,14 @@ contract AgentCardRegistry is
         whenNotPaused
         nonReentrant
     {
-        require(
-            agents[agentId].keyHashes.length < MAX_KEYS_PER_AGENT,
-            "Max keys reached"
-        );
-
-        bytes32 keyHash = keccak256(keyData);
-        require(!publicKeyUsed[keyHash], "Key already used");
-
-        // Verify ownership
-        _verifyKeyOwnership(keyType, keyData, signature, msg.sender);
-
-        // Store key
-        agentKeys[keyHash] = AgentKey({
-            keyType: keyType,
-            keyData: keyData,
-            signature: signature,
-            verified: true,
-            registeredAt: block.timestamp
-        });
-
-        agents[agentId].keyHashes.push(keyHash);
-        publicKeyUsed[keyHash] = true;
-
-        emit KeyAdded(agentId, keyHash, keyType, block.timestamp);
+        _verifyKeyOwnership(keyType, keyData, signature, agents[agentId].did);
+        _listKey(agentId, keyType, keyData, signature);
     }
 
     /**
      * @notice Revoke key from agent
+     * @dev Reverts when the key is not listed by this agent. Revoking the current KEM key also clears
+     *      kemPublicKey, so that a revoked key is never offered for encryption.
      * @param agentId Agent identifier
      * @param keyHash Hash of key to revoke
      */
@@ -312,21 +293,12 @@ contract AgentCardRegistry is
     {
         require(agents[agentId].keyHashes.length > 1, "Cannot revoke last key");
 
-        // Find and remove key
-        bytes32[] storage keys = agents[agentId].keyHashes;
-        for (uint256 i = 0; i < keys.length; i++) {
-            if (keys[i] == keyHash) {
-                // Swap with last element and pop
-                keys[i] = keys[keys.length - 1];
-                keys.pop();
-                break;
-            }
+        _unlistKey(agentId, keyHash);
+
+        bytes memory kemKey = agents[agentId].kemPublicKey;
+        if (kemKey.length > 0 && keccak256(kemKey) == keyHash) {
+            delete agents[agentId].kemPublicKey;
         }
-
-        // Mark key as revoked (don't delete for audit trail)
-        agentKeys[keyHash].verified = false;
-
-        emit KeyRevoked(agentId, keyHash, block.timestamp);
     }
 
     /**
@@ -415,32 +387,53 @@ contract AgentCardRegistry is
 
     // ============ Internal Functions ============
 
+    /// @dev Exists to keep registerAgentWithParams within the stack limit.
+    function _verifyRegistrationKey(RegistrationParams calldata params, uint256 i) internal view {
+        _verifyKeyOwnership(params.keyTypes[i], params.keys[i], params.signatures[i], params.did);
+    }
+
+    /**
+     * @dev Reverts unless `signature` proves control of the key that is being listed.
+     *
+     * - ECDSA (secp256k1): the 65-byte key 0x04 || X || Y, and a signature r || s || v over the proof digest
+     *   with v in {0, 1} and a low s. The one accepted key encoding also keeps the aliases of one key (33 and
+     *   64 bytes) from being listed separately.
+     * - Ed25519: the 32-byte key and a 64-byte signature over the proof digest, verified on chain.
+     * - X25519: the 32-byte key and an EIP-191 signature of the sender. The specification defines no proof of
+     *   possession for key agreement keys; this binds the key to the account that lists it.
+     *
+     * For the signing keys the consent of the owner is the transaction itself (msg.sender).
+     */
     function _verifyKeyOwnership(
         KeyType keyType,
         bytes calldata keyData,
         bytes calldata signature,
-        address expectedOwner
+        string memory did
     ) internal view {
         if (keyType == KeyType.ECDSA) {
-            // Verify ECDSA signature
-            bytes32 messageHash = keccak256(abi.encodePacked(
-                "SAGE Agent Registration:",
-                block.chainid,
-                address(this),
-                expectedOwner
-            ));
-            bytes32 ethSignedHash = keccak256(abi.encodePacked(
-                "\x19Ethereum Signed Message:\n32",
-                messageHash
-            ));
+            require(keyData.length == 65 && keyData[0] == 0x04, "Invalid ECDSA key encoding");
+            require(signature.length == 65, "Invalid ECDSA key proof");
 
-            address recovered = _recoverSigner(ethSignedHash, signature);
-            require(recovered == expectedOwner, "Invalid ECDSA signature");
+            bytes32 s = bytes32(signature[32:64]);
+            uint8 v = uint8(signature[64]);
+            require(v < 2 && uint256(s) <= SECP256K1_HALF_N, "Invalid ECDSA key proof");
+
+            address keyAddress = address(uint160(uint256(keccak256(keyData[1:]))));
+            address recovered = ecrecover(_proofDigest(did, keyData), v + 27, bytes32(signature[:32]), s);
+            require(recovered != address(0) && recovered == keyAddress, "Invalid ECDSA key proof");
         } else if (keyType == KeyType.Ed25519) {
-            // Ed25519 requires owner pre-approval (can't verify on-chain)
-            // In production, use Chainlink oracle or TEE for Ed25519 verification
-            require(signature.length == 64, "Invalid Ed25519 signature");
-        } else if (keyType == KeyType.X25519) {
+            require(keyData.length == 32, "Invalid Ed25519 key length");
+            require(
+                signature.length == 64 &&
+                    ed25519Verifier.verify(
+                        bytes32(keyData),
+                        bytes32(signature[:32]),
+                        bytes32(signature[32:]),
+                        _proofDigest(did, keyData)
+                    ),
+                "Invalid Ed25519 key proof"
+            );
+        } else {
             // X25519 ownership proof via ECDSA signature
             // Prevents attackers from registering others' X25519 public keys
             require(keyData.length == 32, "Invalid X25519 key length");
@@ -452,7 +445,7 @@ contract AgentCardRegistry is
                 keyData,  // X25519 public key being registered
                 block.chainid,
                 address(this),
-                expectedOwner
+                msg.sender
             ));
             bytes32 ethSignedHash = keccak256(abi.encodePacked(
                 "\x19Ethereum Signed Message:\n32",
@@ -460,8 +453,74 @@ contract AgentCardRegistry is
             ));
 
             address recovered = _recoverSigner(ethSignedHash, signature);
-            require(recovered == expectedOwner, "Invalid X25519 ownership proof");
+            require(recovered == msg.sender, "Invalid X25519 ownership proof");
         }
+    }
+
+    /// @dev SHA-256("SAGE-PoP:" || DID || ":" || lower-case hex of the key), chapter 06 section 4.
+    function _proofDigest(string memory did, bytes calldata keyData) internal pure returns (bytes32) {
+        bytes16 digits = "0123456789abcdef";
+        bytes memory hexKey = new bytes(keyData.length * 2);
+        for (uint256 i = 0; i < keyData.length; i++) {
+            uint8 b = uint8(keyData[i]);
+            hexKey[2 * i] = digits[b >> 4];
+            hexKey[2 * i + 1] = digits[b & 0x0f];
+        }
+        return sha256(abi.encodePacked("SAGE-PoP:", did, ":", hexKey));
+    }
+
+    /// @dev Appends a verified key to the agent's list.
+    function _listKey(bytes32 agentId, KeyType keyType, bytes calldata keyData, bytes calldata signature) internal {
+        bytes32[] storage keys = agents[agentId].keyHashes;
+        require(keys.length < MAX_KEYS_PER_AGENT, "Max keys reached");
+
+        bytes32 keyHash = keccak256(keyData);
+        require(!publicKeyUsed[keyHash], "Key already used");
+
+        keys.push(keyHash);
+        _storeKey(agentId, keyHash, keyType, keyData, signature);
+    }
+
+    /// @dev Records a key that the caller has verified and listed.
+    function _storeKey(
+        bytes32 agentId,
+        bytes32 keyHash,
+        KeyType keyType,
+        bytes calldata keyData,
+        bytes calldata signature
+    ) internal {
+        publicKeyUsed[keyHash] = true;
+        agentKeys[keyHash] = AgentKey({
+            keyType: keyType,
+            keyData: keyData,
+            signature: signature,
+            verified: true,
+            registeredAt: block.timestamp
+        });
+
+        emit KeyAdded(agentId, keyHash, keyType, block.timestamp);
+    }
+
+    /// @dev Removes a key from the agent's list; reverts when this agent does not list it.
+    function _unlistKey(bytes32 agentId, bytes32 keyHash) internal {
+        bytes32[] storage keys = agents[agentId].keyHashes;
+        uint256 index = _indexOfKey(keys, keyHash);
+        require(index < keys.length, "Key not listed by agent");
+
+        // Swap with last element and pop
+        keys[index] = keys[keys.length - 1];
+        keys.pop();
+
+        // Mark key as revoked (don't delete for audit trail)
+        agentKeys[keyHash].verified = false;
+
+        emit KeyRevoked(agentId, keyHash, block.timestamp);
+    }
+
+    /// @dev Position of the key in the list, or the length of the list when it is absent.
+    function _indexOfKey(bytes32[] storage keys, bytes32 keyHash) internal view returns (uint256 index) {
+        uint256 length = keys.length;
+        while (index < length && keys[index] != keyHash) index++;
     }
 
     function _recoverSigner(bytes32 ethSignedHash, bytes memory signature)
@@ -550,6 +609,10 @@ contract AgentCardRegistry is
      * @notice Update agent's KME public key
      * @dev Allows key rotation for HPKE encryption
      *      Requires ECDSA signature proof of X25519 key ownership
+     *
+     *      kemPublicKey always names a key that the agent lists: a key that is not listed yet is added to the
+     *      list, and the key it replaces is removed from the list and marked as revoked. Keeping the old key
+     *      listed would let a later revocation of the new key bring the old one back into use.
      * @param agentId Agent identifier
      * @param newKEMKey New X25519 public key (32 bytes)
      * @param signature ECDSA signature proving ownership of newKEMKey
@@ -568,14 +631,27 @@ contract AgentCardRegistry is
         require(signature.length == 65, "Invalid signature length");
 
         // Verify X25519 key ownership
-        _verifyKeyOwnership(KeyType.X25519, newKEMKey, signature, msg.sender);
+        _verifyKeyOwnership(KeyType.X25519, newKEMKey, signature, "");
+
+        bytes32 newHash = keccak256(newKEMKey);
+        bytes memory oldKey = agents[agentId].kemPublicKey;
+        if (oldKey.length > 0 && keccak256(oldKey) != newHash) {
+            _unlistKey(agentId, keccak256(oldKey));
+        }
+
+        bytes32[] storage keys = agents[agentId].keyHashes;
+        if (_indexOfKey(keys, newHash) == keys.length) {
+            _listKey(agentId, KeyType.X25519, newKEMKey, signature);
+        } else {
+            require(agentKeys[newHash].keyType == KeyType.X25519, "Not an X25519 key");
+        }
 
         // Update KME key
         agents[agentId].kemPublicKey = newKEMKey;
         agents[agentId].updatedAt = block.timestamp;
         agentNonce[agentId]++;
 
-        emit KEMKeyUpdated(agentId, keccak256(newKEMKey), block.timestamp);
+        emit KEMKeyUpdated(agentId, newHash, block.timestamp);
     }
 
     // ============ Admin Functions ============

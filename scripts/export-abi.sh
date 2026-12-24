@@ -16,6 +16,7 @@ CONTRACTS=(
   "AgentCardRegistry=AgentCardRegistry.sol/AgentCardRegistry.json"
   "AgentCardStorage=AgentCardStorage.sol/AgentCardStorage.json"
   "AgentCardVerifyHook=AgentCardVerifyHook.sol/AgentCardVerifyHook.json"
+  "Ed25519Verifier=crypto/Ed25519Verifier.sol/Ed25519Verifier.json"
   "IRegistryHook=interfaces/IRegistryHook.sol/IRegistryHook.json"
   "ISageRegistry=interfaces/ISageRegistry.sol/ISageRegistry.json"
   "ERC8004IdentityRegistry=erc-8004/standalone/ERC8004IdentityRegistry.sol/ERC8004IdentityRegistry.json"

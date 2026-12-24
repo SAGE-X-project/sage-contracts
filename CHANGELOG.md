@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Breaking (v1):** `AgentCardRegistry` verifies the key proofs of SAGE
+  0.9.0-draft.1.1 (chapter 06 section 4) for secp256k1 and Ed25519 keys in
+  `registerAgentWithParams` and `addKey`, and no longer accepts the EIP-191
+  registration signature. secp256k1 keys must be 65 bytes (`0x04 || X || Y`).
+  The constructor takes the address of the new `Ed25519Verifier` as its second
+  argument. `revokeKey` reverts for a key that the agent does not list and
+  clears a revoked KEM key; `updateKEMKey` lists the new key and revokes the
+  one it replaces. Not deployed yet; see `v1/docs/DEPLOYMENTS.md`.
+- Added `v1/abi/Ed25519Verifier.json`, and vendored the Ed25519 part of Smooth
+  CryptoLib at `d714e98` in `v1/ethereum/contracts/vendor/scl`.
 - Reorganised the repository by spec version. `v1/` (0.9.0-draft.1) holds the
   AgentCard, ERC-8004 and governance Hardhat project, the Solana programs,
   `abi/` and `examples/`; `v2/` (0.9.0-draft.2) and `v3/` (0.10.0) have no

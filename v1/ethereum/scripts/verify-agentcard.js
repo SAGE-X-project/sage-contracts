@@ -80,16 +80,22 @@ async function main() {
   console.log("=".repeat(80));
 
   // Verify AgentCardRegistry
-  console.log("\n [1/2] Verifying AgentCardRegistry...");
+  console.log("\n [1/3] Verifying AgentCardRegistry...");
   const registryAddress = deploymentInfo.contracts.AgentCardRegistry.address;
   const hookAddress = deploymentInfo.contracts.AgentCardVerifyHook.address;
+  const verifierAddress = deploymentInfo.contracts.Ed25519Verifier?.address;
+  if (!verifierAddress) {
+    console.error(`\n Error: ${latestFileName} has no Ed25519Verifier.`);
+    console.error("   It records a deployment of older sources; verify that one from the commit it was deployed from.");
+    process.exit(1);
+  }
   console.log(`   Address: ${registryAddress}`);
-  console.log(`   Constructor arg (hook): ${hookAddress}`);
+  console.log(`   Constructor args (hook, Ed25519 verifier): ${hookAddress}, ${verifierAddress}`);
 
   try {
     await hre.run("verify:verify", {
       address: registryAddress,
-      constructorArguments: [hookAddress],
+      constructorArguments: [hookAddress, verifierAddress],
       contract: "contracts/AgentCardRegistry.sol:AgentCardRegistry"
     });
 
@@ -107,7 +113,7 @@ async function main() {
   }
 
   // Verify AgentCardVerifyHook
-  console.log("\n [2/2] Verifying AgentCardVerifyHook...");
+  console.log("\n [2/3] Verifying AgentCardVerifyHook...");
   console.log(`   Address: ${hookAddress}`);
 
   try {
@@ -130,6 +136,30 @@ async function main() {
     }
   }
 
+  // Verify Ed25519Verifier
+  console.log("\n [3/3] Verifying Ed25519Verifier...");
+  console.log(`   Address: ${verifierAddress}`);
+
+  try {
+    await hre.run("verify:verify", {
+      address: verifierAddress,
+      constructorArguments: [],
+      contract: "contracts/crypto/Ed25519Verifier.sol:Ed25519Verifier"
+    });
+
+    console.log("    Ed25519Verifier verified!");
+    deploymentInfo.contracts.Ed25519Verifier.verified = true;
+  } catch (error) {
+    if (error.message.includes("Already Verified")) {
+      console.log("   ℹ  Already verified");
+      deploymentInfo.contracts.Ed25519Verifier.verified = true;
+    } else {
+      console.error("    Verification failed:");
+      console.error("   " + error.message);
+      deploymentInfo.contracts.Ed25519Verifier.verificationError = error.message;
+    }
+  }
+
   // Update deployment file with verification status
   deploymentInfo.verifiedAt = new Date().toISOString();
   fs.writeFileSync(latestFilePath, JSON.stringify(deploymentInfo, null, 2));
@@ -148,18 +178,21 @@ async function main() {
 
   const registryVerified = deploymentInfo.contracts.AgentCardRegistry.verified;
   const hookVerified = deploymentInfo.contracts.AgentCardVerifyHook.verified;
+  const verifierVerified = deploymentInfo.contracts.Ed25519Verifier.verified;
 
   console.log("\n Summary:");
   console.log(`   Network:              ${deploymentNetworkName}`);
   console.log(`   AgentCardRegistry:    ${registryVerified ? ' Verified' : ' Failed'}`);
   console.log(`   AgentCardVerifyHook:  ${hookVerified ? ' Verified' : ' Failed'}`);
+  console.log(`   Ed25519Verifier:      ${verifierVerified ? ' Verified' : ' Failed'}`);
 
-  if (registryVerified && hookVerified) {
+  if (registryVerified && hookVerified && verifierVerified) {
     console.log("\n All contracts verified successfully!");
     console.log("\n Block Explorer URLs:");
-    const explorerUrls = getExplorerUrls(deploymentNetworkName, registryAddress, hookAddress);
+    const explorerUrls = getExplorerUrls(deploymentNetworkName, registryAddress, hookAddress, verifierAddress);
     console.log(`   Registry:  ${explorerUrls.registry}`);
     console.log(`   Hook:      ${explorerUrls.hook}`);
+    console.log(`   Verifier:  ${explorerUrls.verifier}`);
   } else {
     console.log("\n  Some contracts failed verification");
     console.log("   Check the errors above and ensure:");
@@ -174,7 +207,7 @@ async function main() {
 /**
  * Get block explorer URLs for the verified contracts
  */
-function getExplorerUrls(network, registryAddress, hookAddress) {
+function getExplorerUrls(network, registryAddress, hookAddress, verifierAddress) {
   const explorers = {
     'ethereum-mainnet': 'https://etherscan.io/address/',
     'ethereum-sepolia': 'https://sepolia.etherscan.io/address/',
@@ -194,7 +227,8 @@ function getExplorerUrls(network, registryAddress, hookAddress) {
 
   return {
     registry: baseUrl + registryAddress,
-    hook: baseUrl + hookAddress
+    hook: baseUrl + hookAddress,
+    verifier: baseUrl + verifierAddress
   };
 }
 

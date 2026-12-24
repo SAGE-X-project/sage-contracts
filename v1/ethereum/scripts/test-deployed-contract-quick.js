@@ -25,6 +25,7 @@ async function main() {
   const deployment = JSON.parse(fs.readFileSync(deploymentPath, 'utf8'));
   const registryAddress = deployment.contracts.AgentCardRegistry.address;
   const hookAddress = deployment.contracts.AgentCardVerifyHook.address;
+  const verifierAddress = deployment.contracts.Ed25519Verifier.address;
 
   console.log(' Deployment Info:');
   console.log(`   Network: ${deployment.network}`);
@@ -59,6 +60,10 @@ async function main() {
 
   if (hookAddr !== hookAddress) {
     console.error(' ERROR: Hook address mismatch!');
+    process.exit(1);
+  }
+  if ((await registry.ed25519Verifier()) !== verifierAddress) {
+    console.error(' ERROR: Ed25519 verifier address mismatch!');
     process.exit(1);
   }
   console.log(' PASS: Configuration verified\n');
