@@ -12,7 +12,7 @@ This directory contains the AgentCard smart contracts for SAGE (Secure Agent Gua
 - **Multi-Chain Support**: Deployable on 12 EVM-compatible networks
 - **Multi-Key Architecture**: Support for ECDSA, Ed25519, and X25519 keys
 - **Commit-Reveal Pattern**: Front-running protection for agent registration
-- **Comprehensive Testing**: 262 passing tests across 6 test phases
+- **Comprehensive Testing**: 269 passing tests across 6 test phases
 
 ## Architecture
 
@@ -121,7 +121,7 @@ npm run compile
 npm test
 ```
 
-Expected output: **262 passing tests** -
+Expected output: **269 passing tests** -
 
 ## Deployment
 
@@ -353,7 +353,7 @@ npm run clean:deep        # Clean + remove node_modules
 | Phase 3 | AgentCardRegistry.test.js | 47 | Registration, key mgmt, security |
 | Phase 4 | ERC8004InterfaceInRegistry.test.js | 8 | ERC-8004 compliance |
 | Phase 5 | FullWorkflow.test.js | 8 | Integration workflows |
-| Key proofs | KeyProof.test.js, Ed25519Verifier.test.js | 43 | Proof of possession, revocation, KEM rotation, verdicts of the Go core |
+| Key proofs | KeyProof.test.js, Ed25519Verifier.test.js | 50 | Proof of possession, revocation, KEM rotation, verdicts of the Go core |
 | Phase 6 | Governance tests | 78 | Multi-sig, TEE keys, timelock, integration |
 
 **Phase 6 - Governance Tests:**
@@ -389,8 +389,8 @@ Approximate gas costs on Kaia network:
 | Deploy Ed25519Verifier | ~2,050,000 | Ed25519Verifier deployment |
 | Deploy Registry | ~5,120,000 | AgentCardRegistry deployment |
 | Commit Registration | ~100,000 | Phase 1 commitment |
-| Reveal Registration | ~800,000 | Phase 2 reveal (1 secp256k1 key); ~1,270,000 with 1 Ed25519 key |
-| Add Key | ~370,000 | Add a secp256k1 key; ~825,000 for an Ed25519 key |
+| Reveal Registration | ~820,000 | Phase 2 reveal (1 secp256k1 key); ~1,270,000 with 1 Ed25519 key |
+| Add Key | ~360,000 | Add a secp256k1 key; ~825,000 for an Ed25519 key |
 | Revoke Key | ~50,000 | Revoke a key |
 | Update Agent | ~80,000 | Update endpoint/capabilities |
 | Deactivate Agent | ~60,000 | Deactivate agent |

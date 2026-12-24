@@ -77,7 +77,7 @@ npm run deploy:all
 
  [8/8] Deploying AgentCardRegistry...
     Address: 0xa513E6E4b8f2a923D98304ec87F64353C4D5C853
-    Gas: 5121314
+    Gas: 5124109
     Block: 8
 
 ================================================================================
@@ -98,7 +98,7 @@ npm run deploy:all
    AgentCardVerifyHook:         0x5FC8d32690cc91D4c39d9d3abcBD16989F875707
    Ed25519Verifier:             0x0165878A594ca255338adfa4d48449f69242Eb8F
 
- Total Gas Used:                16667016
+ Total Gas Used:                16669811
 
  Deployment Files:
    Timestamped: deployments/localhost-complete-1234567890.json

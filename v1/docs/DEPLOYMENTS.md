@@ -51,7 +51,8 @@ E06-09, E01-03, E01-04, E01-05 and E04-02). No network runs them yet.
   proof for them.
 - **One encoding.** A secp256k1 key must be the 65 bytes `0x04 || X || Y`.
 - **`revokeKey`** reverts for a key that the agent does not list, and clears
-  `kemPublicKey` when it revokes that key.
+  `kemPublicKey` when it revokes that key. The remaining keys keep their order,
+  because verifiers select the first eligible key of the list.
 - **`updateKEMKey`** lists the new key, and removes and revokes the key it
   replaces.
 - **Constructor.** `AgentCardRegistry(hook, ed25519Verifier)`. Deploy
@@ -61,13 +62,14 @@ Measured with Hardhat (solc 0.8.20, shanghai, 200 optimizer runs):
 
 | Item | Value | Limit |
 |---|---|---|
-| `AgentCardRegistry` runtime size | 22,845 bytes | 24,576 (EIP-170) |
+| `AgentCardRegistry` runtime size | 22,858 bytes | 24,576 (EIP-170) |
 | `Ed25519Verifier` runtime size | 9,247 bytes | 24,576 (EIP-170) |
-| Deployment gas, registry / verifier | 5,121,314 / 2,052,334 | 16,777,216 (EIP-7825) |
-| Registration with 1 secp256k1 key | 795,338 gas | 16,777,216 (EIP-7825) |
-| Registration with 1 Ed25519 key | 1,268,314 gas | 16,777,216 (EIP-7825) |
-| Registration with 10 Ed25519 keys (the maximum) | 8,351,659 gas | 16,777,216 (EIP-7825) |
-| `addKey`, secp256k1 / Ed25519 | 369,471 / 824,931 gas | 16,777,216 (EIP-7825) |
+| Deployment, registry / verifier | about 5.12M / 2.05M gas | 16,777,216 (EIP-7825) |
+| Registration with 1 secp256k1 key | about 0.82M gas | same |
+| Registration with 1 Ed25519 key | about 1.27M gas | same |
+| Registration with 10 Ed25519 keys (the maximum) | about 8.35M gas | same |
+| `addKey`, secp256k1 / Ed25519 | about 0.36M / 0.83M gas | same |
+| `updateKEMKey` that replaces a key | about 0.32M gas | same |
 
 **Keys that the contract refuses and the Go core accepts.** `Ed25519Verifier`
 gives the same verdict as the Go core except for 20 public keys, which it

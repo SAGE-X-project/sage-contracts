@@ -18,7 +18,7 @@ import "@openzeppelin/contracts/access/Ownable2Step.sol";
  * - Multi-key support (ECDSA, Ed25519, X25519)
  * - Proof of possession for every signing key (SAGE 0.9.0-draft.1.1, chapter 06 section 4)
  * - Commit-reveal pattern (prevents front-running)
- * - Cross-chain replay protection
+ * - Cross-chain replay protection for commitments and X25519 signatures (key proofs bind the DID only)
  * - Rate limiting and anti-Sybil
  * - Emergency pause mechanism
  * - Stake requirement
@@ -434,12 +434,10 @@ contract AgentCardRegistry is
                 "Invalid Ed25519 key proof"
             );
         } else {
-            // X25519 ownership proof via ECDSA signature
-            // Prevents attackers from registering others' X25519 public keys
+            // This does not prove possession of the X25519 private key: the sender can sign for any key
             require(keyData.length == 32, "Invalid X25519 key length");
             require(signature.length == 65, "X25519 requires ECDSA signature for ownership proof");
 
-            // Message includes X25519 public key to prove ownership
             bytes32 messageHash = keccak256(abi.encodePacked(
                 "SAGE X25519 Ownership:",
                 keyData,  // X25519 public key being registered
@@ -501,14 +499,16 @@ contract AgentCardRegistry is
         emit KeyAdded(agentId, keyHash, keyType, block.timestamp);
     }
 
-    /// @dev Removes a key from the agent's list; reverts when this agent does not list it.
+    /**
+     * @dev Removes a key from the agent's list; reverts when this agent does not list it. The other keys keep
+     *      their order, because verifiers select the first eligible key of the list (chapter 06 section 3.1).
+     */
     function _unlistKey(bytes32 agentId, bytes32 keyHash) internal {
         bytes32[] storage keys = agents[agentId].keyHashes;
         uint256 index = _indexOfKey(keys, keyHash);
         require(index < keys.length, "Key not listed by agent");
 
-        // Swap with last element and pop
-        keys[index] = keys[keys.length - 1];
+        for (; index + 1 < keys.length; index++) keys[index] = keys[index + 1];
         keys.pop();
 
         // Mark key as revoked (don't delete for audit trail)
@@ -608,14 +608,15 @@ contract AgentCardRegistry is
     /**
      * @notice Update agent's KME public key
      * @dev Allows key rotation for HPKE encryption
-     *      Requires ECDSA signature proof of X25519 key ownership
+     *      Requires an EIP-191 signature of the sender over the new key; see _verifyKeyOwnership
      *
      *      kemPublicKey always names a key that the agent lists: a key that is not listed yet is added to the
-     *      list, and the key it replaces is removed from the list and marked as revoked. Keeping the old key
-     *      listed would let a later revocation of the new key bring the old one back into use.
+     *      list, and the key that kemPublicKey named before is removed from the list and marked as revoked.
+     *      Keeping it listed would let a later revocation of the new key bring it back into use. Other X25519
+     *      keys that were listed with addKey stay listed; revoke them separately.
      * @param agentId Agent identifier
      * @param newKEMKey New X25519 public key (32 bytes)
-     * @param signature ECDSA signature proving ownership of newKEMKey
+     * @param signature EIP-191 signature of the sender over newKEMKey
      */
     function updateKEMKey(
         bytes32 agentId,

@@ -8,8 +8,9 @@
   registration signature. secp256k1 keys must be 65 bytes (`0x04 || X || Y`).
   The constructor takes the address of the new `Ed25519Verifier` as its second
   argument. `revokeKey` reverts for a key that the agent does not list and
-  clears a revoked KEM key; `updateKEMKey` lists the new key and revokes the
-  one it replaces. Not deployed yet; see `v1/docs/DEPLOYMENTS.md`.
+  clears a revoked KEM key; the other keys keep their order. `updateKEMKey`
+  lists the new key and revokes the one it replaces. Not deployed yet; see
+  `v1/docs/DEPLOYMENTS.md`.
 - Added `v1/abi/Ed25519Verifier.json`, and vendored the Ed25519 part of Smooth
   CryptoLib at `d714e98` in `v1/ethereum/contracts/vendor/scl`.
 - Reorganised the repository by spec version. `v1/` (0.9.0-draft.1) holds the
