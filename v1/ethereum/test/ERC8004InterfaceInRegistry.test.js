@@ -1,6 +1,7 @@
 import { expect } from "chai";
 import { parseEther, keccak256, AbiCoder, Wallet, ZeroAddress } from "ethers";
 import { network } from "hardhat";
+import { deployRegistry, newSecp256k1Key } from "./helpers/keyProof.js";
 
 // Initialize ethers from network connection
 const { ethers } = await network.connect();
@@ -37,8 +38,7 @@ describe("ERC8004 Interface in AgentCardRegistry", () => {
     const validDID2 = "did:sage:ethereum:0x2234567890123456789012345678901234567890";
 
     // Test keys and signatures
-    let validKey1, validKey2, validSig1, validSig2;
-    let registryAddress;
+    let validKey1, validSig1;
 
     // Helper functions
     function createRegistrationParams(did, name, keys, keyTypes, signatures, salt) {
@@ -67,38 +67,19 @@ describe("ERC8004 Interface in AgentCardRegistry", () => {
         await ethers.provider.send("evm_mine");
     }
 
-    async function createSignature(signer) {
-        const message = ethers.solidityPackedKeccak256(
-            ["string", "uint256", "address", "address"],
-            ["SAGE Agent Registration:", chainId, registryAddress, signer.address]
-        );
-        return await signer.signMessage(ethers.getBytes(message));
-    }
-
     beforeEach(async () => {
         [owner, user1, user2] = await ethers.getSigners();
 
         // Get chain ID
         chainId = (await ethers.provider.getNetwork()).chainId;
 
-        // Deploy VerifyHook
-        const VerifyHook = await ethers.getContractFactory("AgentCardVerifyHook");
-        verifyHook = await VerifyHook.deploy();
-        await verifyHook.waitForDeployment();
+        // Deploy AgentCardRegistry (includes the ERC-8004 interface)
+        ({ hook: verifyHook, registry: agentRegistry } = await deployRegistry(ethers));
 
-        // Deploy AgentCardRegistry (now includes ERC-8004 interface)
-        const Registry = await ethers.getContractFactory("AgentCardRegistry");
-        agentRegistry = await Registry.deploy(await verifyHook.getAddress());
-        await agentRegistry.waitForDeployment();
-        registryAddress = await agentRegistry.getAddress();
-
-        // Generate test keys
-        validKey1 = ethers.randomBytes(33); // Compressed secp256k1
-        validKey2 = ethers.randomBytes(33);
-
-        // Create signatures
-        validSig1 = await createSignature(user1);
-        validSig2 = await createSignature(user2);
+        // Generate a test key and its proof
+        const key1 = newSecp256k1Key();
+        validKey1 = key1.publicKey;
+        validSig1 = key1.prove(validDID1);
 
         // Register an agent for testing
         const salt1 = ethers.randomBytes(32);

@@ -273,6 +273,17 @@ const solidityConfig = {
 
 const compilerProfiles = {
   compilers: [{ version: solidityConfig.version, settings: solidityConfig.settings }],
+  // The vendored curve arithmetic has blocks that the IR pipeline cannot place on the stack.
+  overrides: Object.fromEntries(
+    [
+      "contracts/crypto/Ed25519Verifier.sol",
+      "contracts/test/Ed25519VerifierHarness.sol",
+      "contracts/vendor/scl/src/lib/libSCL_EIP6565.sol"
+    ].map((file) => [
+      file,
+      { version: solidityConfig.version, settings: { ...solidityConfig.settings, viaIR: false } }
+    ])
+  ),
   exclude: solidityConfig.exclude
 };
 

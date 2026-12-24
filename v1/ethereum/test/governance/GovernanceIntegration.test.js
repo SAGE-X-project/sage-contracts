@@ -12,6 +12,7 @@
 import { expect } from "chai";
 import { parseEther, ZeroHash } from "ethers";
 import { network } from "hardhat";
+import { deployRegistry } from "../helpers/keyProof.js";
 
 // Initialize ethers and network helpers from network connection
 const { ethers, networkHelpers } = await network.connect();
@@ -46,15 +47,8 @@ describe("Governance Integration", function () {
         );
         await timelock.waitForDeployment();
 
-        // Deploy AgentCardVerifyHook
-        const Hook = await ethers.getContractFactory("AgentCardVerifyHook");
-        hook = await Hook.deploy();
-        await hook.waitForDeployment();
-
-        // Deploy AgentCardRegistry with owner as initial owner
-        const Registry = await ethers.getContractFactory("AgentCardRegistry");
-        registry = await Registry.deploy(await hook.getAddress());
-        await registry.waitForDeployment();
+        // Deploy the hook, the Ed25519 verifier and the registry, with owner as initial owner
+        ({ hook, registry } = await deployRegistry(ethers));
     });
 
     /**

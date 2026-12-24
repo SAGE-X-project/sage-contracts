@@ -62,12 +62,20 @@ Each network maintains a symlink or copy to the latest deployment:
     "AgentCardRegistry": {
       "address": "0x...",
       "deployer": "0x...",
+      "blockNumber": 12345680,
+      "transactionHash": "0x...",
+      "constructorArgs": ["<AgentCardVerifyHook>", "<Ed25519Verifier>"],
+      "verified": true
+    },
+    "AgentCardVerifyHook": {
+      "address": "0x...",
+      "deployer": "0x...",
       "blockNumber": 12345678,
       "transactionHash": "0x...",
       "constructorArgs": [],
       "verified": true
     },
-    "AgentCardVerifyHook": {
+    "Ed25519Verifier": {
       "address": "0x...",
       "deployer": "0x...",
       "blockNumber": 12345679,

@@ -105,7 +105,7 @@ If automated verification fails, use flattened contracts from this directory:
 #### For AgentCardRegistry:
 - Contract Name: AgentCardRegistry
 - Flattened Source: Copy content from `flattened/AgentCardRegistry_flat.sol`
-- Constructor Arguments: ABI-encoded hookAddress (get from deployment file)
+- Constructor Arguments: ABI-encoded hookAddress and ed25519VerifierAddress (get from deployment file)
 - Optimization: Yes
 - Runs: 200 (or check hardhat.config.js)
 - EVM Version: shanghai
@@ -117,6 +117,13 @@ If automated verification fails, use flattened contracts from this directory:
 - Optimization: Yes
 - Runs: 200 (or check hardhat.config.js)
 - EVM Version: shanghai
+
+#### For Ed25519Verifier:
+- There is no flattened file: the vendored SCL library declares constants with the same names in two
+  files, so a single-file version does not compile
+- Use `scripts/verify-agentcard.js`, or choose "Solidity (Standard-Json-Input)" on the explorer and upload
+  the `input` field of the build info that Hardhat writes to `artifacts/build-info/`
+- Constructor Arguments: (none)
 
 #### For AgentCardStorage:
 - Contract Name: AgentCardStorage
@@ -138,8 +145,8 @@ Or use online ABI encoder:
 - https://abi.hashex.org/
 
 For AgentCardRegistry, encode:
-- Type: `address`
-- Value: `<hook_address>`
+- Types: `address`, `address`
+- Values: `<hook_address>`, `<ed25519_verifier_address>`
 
 ### 5. Submit and Wait
 
@@ -157,7 +164,7 @@ For AgentCardRegistry, encode:
 
 2. **Constructor arguments error**
    - Solution: Ensure ABI encoding is correct
-   - Verify hookAddress is correctly encoded
+   - Verify hookAddress and ed25519VerifierAddress are correctly encoded
 
 3. **Optimization settings**
    - Solution: Match hardhat.config.js settings

@@ -9,7 +9,7 @@ from [`sage`](https://github.com/SAGE-X-project/sage) (`contracts/`) on
 
 | Folder | Spec version | Spec reference | Contracts | Status |
 |---|---|---|---|---|
-| [`v1/`](v1/README.md) | 0.9.0-draft.1 | sage-spec `a34dd49` | AgentCard registry and hook, ERC-8004 registries, governance, Solana programs, exported ABI | Deployed on Sepolia 2025-11-03; known defects, redeployment planned |
+| [`v1/`](v1/README.md) | 0.9.0-draft.1 | sage-spec `a34dd49` | AgentCard registry and hook, ERC-8004 registries, governance, Solana programs, exported ABI | Deployed on Sepolia 2025-11-03; known defects, fixed in the sources, redeployment planned |
 | [`v2/`](v2/README.md) | 0.9.0-draft.2 | sage-spec `f4a4e7f` | none | Never released |
 | [`v3/`](v3/README.md) | 0.10.0 | sage-spec `spec/09-registry.md` | none (abstract contract only) | No contract of its own |
 | [`v4/`](v4/README.md) | 0.11.0 (draft) | sage-spec `profiles/sage-0.11.0` at `a22a275` | chain Registry (13 instances), component tests, research | Test deployment on Sepolia 2026-10-23 |

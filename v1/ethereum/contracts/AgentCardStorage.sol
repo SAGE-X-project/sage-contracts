@@ -72,9 +72,9 @@ abstract contract AgentCardStorage {
      * @dev Supports ECDSA (secp256k1), Ed25519, and X25519 keys
      *
      * Key Verification:
-     * - ECDSA: On-chain signature verification via ecrecover
-     * - Ed25519: Owner pre-approval (can't verify on-chain without precompile)
-     * - X25519: No signature verification needed (encryption only)
+     * - ECDSA and Ed25519: `signature` is the proof of possession of SAGE 0.9.0-draft.1.1, chapter 06
+     *   section 4, and the registry verifies it before it lists the key
+     * - X25519: `signature` is the EIP-191 signature of the account that listed the key
      *
      * Storage Layout:
      * - Slot 0: keyType (uint8 - 1 byte) + keyData (bytes - dynamic)
@@ -84,7 +84,7 @@ abstract contract AgentCardStorage {
     struct AgentKey {
         KeyType keyType;            // Type of cryptographic key
         bytes keyData;              // Raw public key bytes
-        bytes signature;            // Ownership proof signature
+        bytes signature;            // Key proof (see above)
         bool verified;              // Verification status (true if ownership proven)
         uint256 registeredAt;       // Key registration timestamp
     }

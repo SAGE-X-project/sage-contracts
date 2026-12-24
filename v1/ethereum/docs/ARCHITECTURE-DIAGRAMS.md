@@ -275,7 +275,7 @@
 │  │ Key 1: ECDSA (secp256k1)                         │ │
 │  │  • Public Key: 0x04... (65 bytes uncompressed)   │ │
 │  │  • Signature: 0x...                              │ │
-│  │  • Verified: Yes (on-chain ecrecover)            │ │
+│  │  • Verified: Yes (key proof, ecrecover)          │ │
 │  │  • Use: Ethereum transactions                    │ │
 │  └──────────────────────────────────────────────────┘ │
 │                                                        │
@@ -283,15 +283,15 @@
 │  │ Key 2: Ed25519                                    │ │
 │  │  • Public Key: 0x... (32 bytes)                  │ │
 │  │  • Signature: 0x... (64 bytes)                   │ │
-│  │  • Verified: Yes (owner pre-approved)            │ │
+│  │  • Verified: Yes (key proof, Ed25519Verifier)    │ │
 │  │  • Use: High-performance signing (did:key)       │ │
 │  └──────────────────────────────────────────────────┘ │
 │                                                        │
 │  ┌──────────────────────────────────────────────────┐ │
 │  │ Key 3: X25519 (KME Public Key)                   │ │
 │  │  • Public Key: 0x... (32 bytes)                  │ │
-│  │  • Signature: N/A (encryption key)               │ │
-│  │  • Verified: Yes (no signature needed)           │ │
+│  │  • Signature: 0x... (EIP-191, owner account)     │ │
+│  │  • Verified: Yes (bound to the owner account)    │ │
 │  │  • Use: HPKE encryption, ECDH key exchange       │ │
 │  │  • Stored in: agent.kmePublicKey field           │ │
 │  └──────────────────────────────────────────────────┘ │
@@ -617,7 +617,7 @@
 │                                                            │
 │  Key Management:                                           │
 │  ┌───────────────────┐                                    │
-│  │ addKey            │ ~100k gas                          │
+│  │ addKey            │ ~0.3M gas (Ed25519: ~0.8M)         │
 │  └─────────┬─────────┘                                    │
 │            │                                               │
 │            ▼                                               │
@@ -799,8 +799,11 @@
 1. Deploy AgentCardVerifyHook
    └─ No dependencies
 
-2. Deploy AgentCardRegistry(verifyHookAddress)
-   └─ Depends on: AgentCardVerifyHook
+   Deploy Ed25519Verifier
+   └─ No dependencies
+
+2. Deploy AgentCardRegistry(verifyHookAddress, ed25519VerifierAddress)
+   └─ Depends on: AgentCardVerifyHook, Ed25519Verifier
 
 3. Deploy ERC8004ReputationRegistry(identityRegistry)
    └─ Depends on: AgentCardRegistry (as identity registry)

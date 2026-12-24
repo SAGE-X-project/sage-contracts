@@ -32,12 +32,13 @@ async function main() {
   const latestFileName = `${networkName}-latest.json`;
   const latestFilePath = path.join(deploymentPath, latestFileName);
 
-  let registryAddress, hookAddress;
+  let registryAddress, hookAddress, verifierAddress;
 
   if (fs.existsSync(latestFilePath)) {
     const deploymentInfo = JSON.parse(fs.readFileSync(latestFilePath, "utf8"));
     registryAddress = deploymentInfo.contracts.AgentCardRegistry.address;
     hookAddress = deploymentInfo.contracts.AgentCardVerifyHook.address;
+    verifierAddress = deploymentInfo.contracts.Ed25519Verifier?.address;
     console.log(` Loaded addresses from: ${latestFileName}`);
     console.log(`   Deployed at: ${deploymentInfo.deployedAt}\n`);
   } else {
@@ -61,8 +62,18 @@ async function main() {
   console.log("   Address:", hookAddress);
   console.log("   Bytecode length:", (hookCode.length - 2) / 2, "bytes\n");
 
+  // The registry names the verifier it was deployed with
+  const registry = await ethers.getContractAt("AgentCardRegistry", registryAddress);
+  const configuredVerifier = registryCode === "0x" ? undefined : await registry.ed25519Verifier();
+  const verifierCode = verifierAddress ? await ethers.provider.getCode(verifierAddress) : "0x";
+
+  console.log(" Ed25519Verifier deployed:", verifierCode !== "0x");
+  console.log("   Address:", verifierAddress);
+  console.log("   Used by the registry:", configuredVerifier === verifierAddress);
+  console.log("   Bytecode length:", (verifierCode.length - 2) / 2, "bytes\n");
+
   // Verify contracts have bytecode
-  if (registryCode === "0x" || hookCode === "0x") {
+  if (registryCode === "0x" || hookCode === "0x" || verifierCode === "0x" || configuredVerifier !== verifierAddress) {
     console.log(" One or more contracts not deployed properly\n");
     process.exit(1);
   }

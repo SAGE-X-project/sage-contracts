@@ -83,7 +83,7 @@ async function main() {
   console.log("-".repeat(80));
 
   // 1.1 SimpleMultiSig
-  console.log("\n [1/7] Deploying SimpleMultiSig...");
+  console.log("\n [1/8] Deploying SimpleMultiSig...");
   const owners = [deployer.address];
   const threshold = 1;
 
@@ -107,7 +107,7 @@ async function main() {
   };
 
   // 1.2 TEEKeyRegistry
-  console.log("\n [2/7] Deploying TEEKeyRegistry...");
+  console.log("\n [2/8] Deploying TEEKeyRegistry...");
   const TEEKeyRegistry = await ethers.getContractFactory("TEEKeyRegistry");
   const teeRegistry = await TEEKeyRegistry.deploy();
   await teeRegistry.waitForDeployment();
@@ -134,7 +134,7 @@ async function main() {
   console.log("-".repeat(80));
 
   // 2.1 ERC8004IdentityRegistry
-  console.log("\n [3/7] Deploying ERC8004IdentityRegistry...");
+  console.log("\n [3/8] Deploying ERC8004IdentityRegistry...");
   const ERC8004IdentityRegistry = await ethers.getContractFactory("ERC8004IdentityRegistry");
   const identityRegistry = await ERC8004IdentityRegistry.deploy();
   await identityRegistry.waitForDeployment();
@@ -156,7 +156,7 @@ async function main() {
 
   // 2.2 ERC8004ValidationRegistry (deployed before the reputation registry,
   // whose constructor takes this address)
-  console.log("\n [4/7] Deploying ERC8004ValidationRegistry...");
+  console.log("\n [4/8] Deploying ERC8004ValidationRegistry...");
   const minStake = ethers.parseEther("0.01"); // 0.01 ETH minimum validator stake
   const minValidators = 3; // minimum validators per request
   const consensusThreshold = 66; // percent
@@ -181,7 +181,7 @@ async function main() {
   };
 
   // 2.3 ERC8004ReputationRegistry (constructor: validation registry address)
-  console.log("\n [5/7] Deploying ERC8004ReputationRegistry...");
+  console.log("\n [5/8] Deploying ERC8004ReputationRegistry...");
   const ERC8004ReputationRegistry = await ethers.getContractFactory("ERC8004ReputationRegistry");
   const reputationRegistry = await ERC8004ReputationRegistry.deploy(validationRegistryAddress);
   await reputationRegistry.waitForDeployment();
@@ -208,7 +208,7 @@ async function main() {
   console.log("-".repeat(80));
 
   // 3.1 AgentCardVerifyHook
-  console.log("\n [6/7] Deploying AgentCardVerifyHook...");
+  console.log("\n [6/8] Deploying AgentCardVerifyHook...");
   const AgentCardVerifyHook = await ethers.getContractFactory("AgentCardVerifyHook");
   const hook = await AgentCardVerifyHook.deploy();
   await hook.waitForDeployment();
@@ -228,10 +228,30 @@ async function main() {
     constructorArgs: []
   };
 
-  // 3.2 AgentCardRegistry
-  console.log("\n [7/7] Deploying AgentCardRegistry...");
+  // 3.2 Ed25519Verifier
+  console.log("\n [7/8] Deploying Ed25519Verifier...");
+  const Ed25519Verifier = await ethers.getContractFactory("Ed25519Verifier");
+  const verifier = await Ed25519Verifier.deploy();
+  await verifier.waitForDeployment();
+  const verifierAddress = await verifier.getAddress();
+
+  console.log(`    Address: ${verifierAddress}`);
+  const verifierReceipt = await verifier.deploymentTransaction().wait();
+  console.log(`    Gas: ${verifierReceipt.gasUsed.toString()}`);
+  console.log(`    Block: ${verifierReceipt.blockNumber}`);
+
+  deploymentInfo.contracts.Ed25519Verifier = {
+    address: verifierAddress,
+    blockNumber: verifierReceipt.blockNumber,
+    transactionHash: verifierReceipt.hash,
+    gasUsed: verifierReceipt.gasUsed.toString(),
+    constructorArgs: []
+  };
+
+  // 3.3 AgentCardRegistry
+  console.log("\n [8/8] Deploying AgentCardRegistry...");
   const AgentCardRegistry = await ethers.getContractFactory("AgentCardRegistry");
-  const registry = await AgentCardRegistry.deploy(hookAddress);
+  const registry = await AgentCardRegistry.deploy(hookAddress, verifierAddress);
   await registry.waitForDeployment();
   const registryAddress = await registry.getAddress();
 
@@ -246,7 +266,7 @@ async function main() {
     blockNumber: registryReceipt.blockNumber,
     transactionHash: registryReceipt.hash,
     gasUsed: registryReceipt.gasUsed.toString(),
-    constructorArgs: [hookAddress]
+    constructorArgs: [hookAddress, verifierAddress]
   };
 
   // ============================================
@@ -285,6 +305,7 @@ async function main() {
   console.log("\n AgentCard System:");
   console.log(`   AgentCardRegistry:           ${registryAddress}`);
   console.log(`   AgentCardVerifyHook:         ${hookAddress}`);
+  console.log(`   Ed25519Verifier:             ${verifierAddress}`);
 
   const totalGas =
     multiSigReceipt.gasUsed +
@@ -293,6 +314,7 @@ async function main() {
     reputationRegistryReceipt.gasUsed +
     validationRegistryReceipt.gasUsed +
     hookReceipt.gasUsed +
+    verifierReceipt.gasUsed +
     registryReceipt.gasUsed;
 
   console.log(`\n Total Gas Used:                ${totalGas.toString()}`);

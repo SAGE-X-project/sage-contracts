@@ -63,6 +63,7 @@ npx hardhat run scripts/deploy-local.js --network localhost
 - **AgentCardRegistry**: Multi-key 지원 및 ERC-8004 네이티브 구현
 - **AgentCardStorage**: 분리된 스토리지 레이어
 - **AgentCardVerifyHook**: DID 검증, rate limiting, blacklist 기능
+- **Ed25519Verifier**: Ed25519 키 증명 검증 (레지스트리 생성자 인자)
 - **ERC8004ValidationRegistry**: Task 검증 레지스트리
 - **ERC8004ReputationRegistryV2**: Reputation 관리
 
@@ -101,15 +102,21 @@ npx hardhat run scripts/interact-local.js --network localhost
 ##  Example: Agent Registration (Multi-Key)
 
 ```javascript
+// owner: 트랜잭션을 보내고 에이전트를 소유하는 계정(ETH가 있어야 한다)
 // 1. Multi-key 데이터 준비
-const ecdsaWallet = ethers.Wallet.createRandom();
-const ed25519Key = ethers.hexlify(ethers.randomBytes(32)); // 실제로는 proper Ed25519 lib 사용
-const x25519Key = ethers.hexlify(ethers.randomBytes(32));   // KME public key for HPKE
+const crypto = require("node:crypto");
+const rawPublicKey = (pair) =>
+  ethers.hexlify(pair.publicKey.export({ type: "spki", format: "der" }).subarray(-32));
+
+const did = "did:sage:ethereum:0x123...";
+const ecdsaKey = ethers.Wallet.createRandom().signingKey;
+const ed25519Pair = crypto.generateKeyPairSync("ed25519");
+const x25519Pair = crypto.generateKeyPairSync("x25519"); // KME public key for HPKE
 
 const keys = [
-  ecdsaWallet.publicKey,  // ECDSA (65 bytes uncompressed)
-  ed25519Key,             // Ed25519 (32 bytes)
-  x25519Key,              // X25519 (32 bytes)
+  ecdsaKey.publicKey,         // ECDSA (65 bytes uncompressed)
+  rawPublicKey(ed25519Pair),  // Ed25519 (32 bytes)
+  rawPublicKey(x25519Pair),   // X25519 (32 bytes)
 ];
 
 const keyTypes = [0, 1, 2]; // ECDSA, Ed25519, X25519
@@ -120,7 +127,7 @@ const network = await provider.getNetwork();
 const commitHash = ethers.keccak256(
   ethers.AbiCoder.defaultAbiCoder().encode(
     ["string", "bytes[]", "address", "bytes32", "uint256"],
-    [did, keys, ecdsaWallet.address, salt, network.chainId]
+    [did, keys, owner.address, salt, network.chainId]
   )
 );
 
@@ -132,30 +139,39 @@ await registry.commitRegistration(commitHash, {
 // 4. 60초 대기 후 Reveal
 await new Promise(resolve => setTimeout(resolve, 61000));
 
-// 5. 서명 생성 (ECDSA만)
-const messageHash = ethers.keccak256(
-  ethers.AbiCoder.defaultAbiCoder().encode(
-    ["string", "uint256", "address", "address"],
-    ["SAGE Agent Registration:", network.chainId, registryAddress, ecdsaWallet.address]
-  )
+// 5. 키마다 증명 생성
+// 서명 키는 SHA-256("SAGE-PoP:" || DID || ":" || 공개키의 소문자 hex)에 그 키로 직접 서명한다.
+const proofDigest = (publicKey) =>
+  ethers.sha256(ethers.toUtf8Bytes(`SAGE-PoP:${did}:${publicKey.slice(2)}`));
+
+const sig = ecdsaKey.sign(proofDigest(keys[0]));
+const ecdsaProof = ethers.concat([sig.r, sig.s, ethers.toBeHex(sig.yParity, 1)]); // v는 0 또는 1
+const ed25519Proof = ethers.hexlify(
+  crypto.sign(null, ethers.getBytes(proofDigest(keys[1])), ed25519Pair.privateKey)
 );
-const ecdsaSignature = await ecdsaWallet.signMessage(ethers.getBytes(messageHash));
+
+// X25519 키는 서명할 수 없으므로 소유자 계정이 EIP-191로 서명한다.
+const x25519Message = ethers.solidityPackedKeccak256(
+  ["string", "bytes", "uint256", "address", "address"],
+  ["SAGE X25519 Ownership:", keys[2], network.chainId, registryAddress, owner.address]
+);
+const x25519Proof = await owner.signMessage(ethers.getBytes(x25519Message));
 
 // 6. Registration params 준비
 const params = {
-  did: "did:sage:ethereum:0x123...",
+  did,
   name: "My AI Assistant",
   description: "A helpful AI agent",
   endpoint: "https://myagent.ai",
   capabilities: JSON.stringify(["chat", "code", "analysis"]),
   keys,
   keyTypes,
-  signatures: [ecdsaSignature, ethers.hexlify(ethers.randomBytes(64)), "0x"],
+  signatures: [ecdsaProof, ed25519Proof, x25519Proof],
   salt
 };
 
 // 7. 에이전트 등록
-const tx = await registry.registerAgent(params);
+const tx = await registry.registerAgentWithParams(params);
 await tx.wait();
 
 // 8. 1시간 후 활성화

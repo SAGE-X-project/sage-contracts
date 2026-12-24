@@ -1,6 +1,7 @@
 import { expect } from "chai";
 import { parseEther, keccak256, AbiCoder, Wallet, ZeroAddress } from "ethers";
 import { network } from "hardhat";
+import { deployRegistry, newEd25519Key, newSecp256k1Key, signX25519Ownership } from "./helpers/keyProof.js";
 
 // Initialize ethers from network connection
 const { ethers } = await network.connect();
@@ -62,27 +63,8 @@ describe("Full Workflow Integration", () => {
         return commitHash;
     }
 
-    async function createSignature(signer) {
-        const message = ethers.solidityPackedKeccak256(
-            ["string", "uint256", "address", "address"],
-            ["SAGE Agent Registration:", chainId, registryAddress, signer.address]
-        );
-        return await signer.signMessage(ethers.getBytes(message));
-    }
-
-    async function createX25519Signature(signer, x25519Key) {
-        const message = ethers.solidityPackedKeccak256(
-            ["string", "bytes", "uint256", "address", "address"],
-            [
-                "SAGE X25519 Ownership:",
-                x25519Key,
-                chainId,
-                registryAddress,
-                signer.address
-            ]
-        );
-        return await signer.signMessage(ethers.getBytes(message));
-    }
+    const createX25519Signature = (signer, x25519Key) =>
+        signX25519Ownership(signer, x25519Key, chainId, registryAddress);
 
     beforeEach(async () => {
         [owner, user1, user2] = await ethers.getSigners();
@@ -91,21 +73,16 @@ describe("Full Workflow Integration", () => {
         chainId = (await ethers.provider.getNetwork()).chainId;
 
         // Deploy contracts
-        const VerifyHook = await ethers.getContractFactory("AgentCardVerifyHook");
-        verifyHook = await VerifyHook.deploy();
-        await verifyHook.waitForDeployment();
-
-        const Registry = await ethers.getContractFactory("AgentCardRegistry");
-        agentRegistry = await Registry.deploy(await verifyHook.getAddress());
-        await agentRegistry.waitForDeployment();
+        ({ hook: verifyHook, registry: agentRegistry } = await deployRegistry(ethers));
         registryAddress = await agentRegistry.getAddress();
     });
 
     describe("I5.1.1: Complete Registration Workflow", () => {
         it("Should complete end-to-end agent registration with 1 key", async () => {
             // Step 1: Generate key and signature
-            const key1 = ethers.randomBytes(33);
-            const sig1 = await createSignature(user1);
+            const agentKey1 = newSecp256k1Key();
+            const key1 = agentKey1.publicKey;
+            const sig1 = agentKey1.prove(validDID1);
             const salt = ethers.randomBytes(32);
 
             // Step 2: Commit registration
@@ -170,12 +147,14 @@ describe("Full Workflow Integration", () => {
 
         it("Should complete end-to-end agent registration with multiple keys", async () => {
             // Generate 3 different key types
-            const key1 = ethers.randomBytes(33); // ECDSA
-            const key2 = ethers.randomBytes(32); // Ed25519
+            const agentKey1 = newSecp256k1Key();
+            const agentKey2 = newEd25519Key();
+            const key1 = agentKey1.publicKey; // ECDSA
+            const key2 = agentKey2.publicKey; // Ed25519
             const key3 = ethers.randomBytes(32); // X25519
 
-            const sig1 = await createSignature(user1);
-            const sig2 = ethers.randomBytes(64); // Ed25519 sig (placeholder)
+            const sig1 = agentKey1.prove(validDID1);
+            const sig2 = agentKey2.prove(validDID1);
             const sig3 = await createX25519Signature(user1, key3);  //  X25519 ownership proof
 
             const salt = ethers.randomBytes(32);
@@ -215,8 +194,9 @@ describe("Full Workflow Integration", () => {
 
         beforeEach(async () => {
             // Register agent with 1 key
-            const key1 = ethers.randomBytes(33);
-            const sig1 = await createSignature(user1);
+            const agentKey1 = newSecp256k1Key();
+            const key1 = agentKey1.publicKey;
+            const sig1 = agentKey1.prove(validDID1);
             const salt = ethers.randomBytes(32);
 
             await commitAndAdvanceTime(user1, validDID1, [key1], salt);
@@ -248,8 +228,9 @@ describe("Full Workflow Integration", () => {
             expect(agent.keyHashes.length).to.equal(1);
 
             // Step 1: Add new key
-            const newKey = ethers.randomBytes(33);
-            const newSig = await createSignature(user1);
+            const newAgentKey = newSecp256k1Key();
+            const newKey = newAgentKey.publicKey;
+            const newSig = newAgentKey.prove(validDID1);
 
             const addTx = await agentRegistry.connect(user1).addKey(
                 agentId,
@@ -281,8 +262,9 @@ describe("Full Workflow Integration", () => {
             expect(oldKey.verified).to.be.false;
 
             // Step 3: Add another key for final test
-            const thirdKey = ethers.randomBytes(33);
-            const thirdSig = await createSignature(user1);
+            const thirdAgentKey = newSecp256k1Key();
+            const thirdKey = thirdAgentKey.publicKey;
+            const thirdSig = thirdAgentKey.prove(validDID1);
 
             await agentRegistry.connect(user1).addKey(
                 agentId,
@@ -298,8 +280,9 @@ describe("Full Workflow Integration", () => {
 
         it("Should manage mixed key types throughout lifecycle", async () => {
             // Add Ed25519 key
-            const ed25519Key = ethers.randomBytes(32);
-            const ed25519Sig = ethers.randomBytes(64);
+            const ed25519AgentKey = newEd25519Key();
+            const ed25519Key = ed25519AgentKey.publicKey;
+            const ed25519Sig = ed25519AgentKey.prove(validDID1);
 
             await agentRegistry.connect(user1).addKey(
                 agentId,
@@ -339,8 +322,9 @@ describe("Full Workflow Integration", () => {
 
         beforeEach(async () => {
             // Register agent via AgentCardRegistry
-            const key1 = ethers.randomBytes(33);
-            const sig1 = await createSignature(user1);
+            const agentKey1 = newSecp256k1Key();
+            const key1 = agentKey1.publicKey;
+            const sig1 = agentKey1.prove(validDID1);
             const salt = ethers.randomBytes(32);
 
             await commitAndAdvanceTime(user1, validDID1, [key1], salt);

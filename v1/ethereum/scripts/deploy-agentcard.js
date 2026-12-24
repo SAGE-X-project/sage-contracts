@@ -91,7 +91,7 @@ async function main() {
   console.log("=".repeat(80));
 
   // Deploy AgentCardVerifyHook first (required for Registry constructor)
-  console.log("\n [1/2] Deploying AgentCardVerifyHook...");
+  console.log("\n [1/3] Deploying AgentCardVerifyHook...");
   const AgentCardVerifyHook = await ethers.getContractFactory("AgentCardVerifyHook");
   const hook = await AgentCardVerifyHook.deploy();
   await hook.waitForDeployment();
@@ -105,10 +105,24 @@ async function main() {
   console.log(`    Block: ${hookReceipt.blockNumber}`);
   console.log(`    Tx: ${hookReceipt.hash}`);
 
-  // Deploy AgentCardRegistry with hook address
-  console.log("\n [2/2] Deploying AgentCardRegistry...");
+  // Deploy Ed25519Verifier (required for Registry constructor; the registry cannot change it later)
+  console.log("\n [2/3] Deploying Ed25519Verifier...");
+  const Ed25519Verifier = await ethers.getContractFactory("Ed25519Verifier");
+  const verifier = await Ed25519Verifier.deploy();
+  await verifier.waitForDeployment();
+  const verifierAddress = await verifier.getAddress();
+
+  console.log(`    Ed25519Verifier: ${verifierAddress}`);
+
+  const verifierReceipt = await verifier.deploymentTransaction().wait();
+  console.log(`    Gas used: ${verifierReceipt.gasUsed.toString()}`);
+  console.log(`    Block: ${verifierReceipt.blockNumber}`);
+  console.log(`    Tx: ${verifierReceipt.hash}`);
+
+  // Deploy AgentCardRegistry with hook and verifier addresses
+  console.log("\n [3/3] Deploying AgentCardRegistry...");
   const AgentCardRegistry = await ethers.getContractFactory("AgentCardRegistry");
-  const registry = await AgentCardRegistry.deploy(hookAddress);
+  const registry = await AgentCardRegistry.deploy(hookAddress, verifierAddress);
   await registry.waitForDeployment();
   const registryAddress = await registry.getAddress();
 
@@ -121,7 +135,7 @@ async function main() {
   console.log(`    Block: ${registryReceipt.blockNumber}`);
   console.log(`    Tx: ${registryReceipt.hash}`);
 
-  console.log("\n Hook configured in constructor");
+  console.log("\n Hook and Ed25519 verifier configured in constructor");
 
   // Prepare deployment info
   const timestamp = Date.now();
@@ -137,7 +151,7 @@ async function main() {
         blockNumber: registryReceipt.blockNumber,
         transactionHash: registryReceipt.hash,
         gasUsed: registryReceipt.gasUsed.toString(),
-        constructorArgs: [hookAddress],
+        constructorArgs: [hookAddress, verifierAddress],
         verified: false
       },
       AgentCardVerifyHook: {
@@ -148,11 +162,21 @@ async function main() {
         gasUsed: hookReceipt.gasUsed.toString(),
         constructorArgs: [],
         verified: false
+      },
+      Ed25519Verifier: {
+        address: verifierAddress,
+        deployer: deployer.address,
+        blockNumber: verifierReceipt.blockNumber,
+        transactionHash: verifierReceipt.hash,
+        gasUsed: verifierReceipt.gasUsed.toString(),
+        constructorArgs: [],
+        verified: false
       }
     },
     configuration: {
       hookConfigured: true,
-      hookAddress: hookAddress
+      hookAddress: hookAddress,
+      ed25519VerifierAddress: verifierAddress
     },
     features: {
       erc8004Compliant: true,
@@ -190,7 +214,8 @@ async function main() {
   console.log(`   Chain ID:             ${networkInfo.chainId}`);
   console.log(`   AgentCardRegistry:    ${registryAddress}`);
   console.log(`   AgentCardVerifyHook:  ${hookAddress}`);
-  console.log(`   Total Gas Used:       ${(registryReceipt.gasUsed + hookReceipt.gasUsed).toString()}`);
+  console.log(`   Ed25519Verifier:      ${verifierAddress}`);
+  console.log(`   Total Gas Used:       ${(registryReceipt.gasUsed + hookReceipt.gasUsed + verifierReceipt.gasUsed).toString()}`);
 
   console.log("\n Next Steps:");
   console.log(`   1. Verify contracts on block explorer`);
@@ -199,9 +224,10 @@ async function main() {
 
   if (networkName !== 'localhost' && networkName !== 'hardhat') {
     console.log("\n Block Explorer URLs:");
-    const explorerUrls = getExplorerUrls(deploymentNetworkName, registryAddress, hookAddress);
+    const explorerUrls = getExplorerUrls(deploymentNetworkName, registryAddress, hookAddress, verifierAddress);
     console.log(`   Registry:  ${explorerUrls.registry}`);
     console.log(`   Hook:      ${explorerUrls.hook}`);
+    console.log(`   Verifier:  ${explorerUrls.verifier}`);
   }
 
   console.log("\n");
@@ -210,7 +236,7 @@ async function main() {
 /**
  * Get block explorer URLs for the deployed contracts
  */
-function getExplorerUrls(network, registryAddress, hookAddress) {
+function getExplorerUrls(network, registryAddress, hookAddress, verifierAddress) {
   const explorers = {
     // Ethereum
     'ethereum-mainnet': 'https://etherscan.io/address/',
@@ -241,7 +267,8 @@ function getExplorerUrls(network, registryAddress, hookAddress) {
 
   return {
     registry: baseUrl + registryAddress,
-    hook: baseUrl + hookAddress
+    hook: baseUrl + hookAddress,
+    verifier: baseUrl + verifierAddress
   };
 }
 
