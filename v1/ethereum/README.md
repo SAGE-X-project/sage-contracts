@@ -12,7 +12,7 @@ This directory contains the AgentCard smart contracts for SAGE (Secure Agent Gua
 - **Multi-Chain Support**: Deployable on 12 EVM-compatible networks
 - **Multi-Key Architecture**: Support for ECDSA, Ed25519, and X25519 keys
 - **Commit-Reveal Pattern**: Front-running protection for agent registration
-- **Comprehensive Testing**: 269 passing tests across 6 test phases
+- **Comprehensive Testing**: 275 passing tests across 6 test phases
 
 ## Architecture
 
@@ -121,7 +121,7 @@ npm run compile
 npm test
 ```
 
-Expected output: **269 passing tests** -
+Expected output: **275 passing tests** -
 
 ## Deployment
 
@@ -353,7 +353,7 @@ npm run clean:deep        # Clean + remove node_modules
 | Phase 3 | AgentCardRegistry.test.js | 47 | Registration, key mgmt, security |
 | Phase 4 | ERC8004InterfaceInRegistry.test.js | 8 | ERC-8004 compliance |
 | Phase 5 | FullWorkflow.test.js | 8 | Integration workflows |
-| Key proofs | KeyProof.test.js, Ed25519Verifier.test.js | 50 | Proof of possession, revocation, KEM rotation, verdicts of the Go core |
+| Key proofs | KeyProof.test.js, Ed25519Verifier.test.js | 56 | Proof of possession, revocation, KEM rotation, verdicts of the Go core |
 | Phase 6 | Governance tests | 78 | Multi-sig, TEE keys, timelock, integration |
 
 **Phase 6 - Governance Tests:**

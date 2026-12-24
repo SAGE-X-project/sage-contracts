@@ -4,7 +4,7 @@
 |---|---|
 | Source | https://github.com/get-smooth/crypto-lib |
 | Commit | `d714e9824e2e2e44be3c8fd498e0de651ddc9425` |
-| Files | The 13 files that `src/lib/libSCL_EIP6565.sol` imports, directly or indirectly, and `LICENSE` |
+| Files | `src/lib/libSCL_EIP6565.sol`, the 12 files that it imports directly or indirectly, and `LICENSE` |
 | Licence | MIT (`LICENSE`); `external/sha512/LibBytes.sol` carries an Apache-2.0 notice in its header (Copyright 2018 ZeroEx Intl.) |
 | Used by | `contracts/crypto/Ed25519Verifier.sol` only |
 

@@ -95,6 +95,40 @@ func sign(a, r *edwards25519.Scalar, A []byte, Rt *edwards25519.Point, d []byte)
 	S = new(edwards25519.Scalar).MultiplyAdd(hk(R, A, d), a, r).Bytes()
 	return
 }
+
+// loopBranch names the first special case that the verifier's main loop meets,
+// for the key c*B: the accumulator equals the table entry to add, or it is
+// neutral when an entry is added. The loop reads s and k two bits at a time;
+// its accumulator and its table entries are multiples of B.
+func loopBranch(c int64, s, k *big.Int) string {
+	acc, started := new(big.Int), false
+	for i := 126; i >= 0; i-- {
+		window := func(n *big.Int) int64 { return int64(n.Bit(2*i) + 2*n.Bit(2*i+1)) }
+		acc.Mod(acc.Lsh(acc, 2), bigL)
+		ws, wk := window(s), window(k)
+		if ws == 0 && wk == 0 {
+			continue
+		}
+		entry := new(big.Int).Mod(big.NewInt(ws-c*wk), bigL)
+		if started && acc.Sign() == 0 {
+			return "loop-through-neutral"
+		}
+		if started && acc.Cmp(entry) == 0 {
+			return "loop-doubling"
+		}
+		acc.Mod(acc.Add(acc, entry), bigL)
+		started = true
+	}
+	return ""
+}
+func fromLE(b []byte) *big.Int {
+	c := make([]byte, len(b))
+	for i := range b {
+		c[len(b)-1-i] = b[i]
+	}
+	return new(big.Int).SetBytes(c)
+}
+
 func gcd(a, b int64) int64 {
 	if a < 0 {
 		a = -a
@@ -185,7 +219,11 @@ func main() {
 			}
 			inv := new(big.Int).ModInverse(big.NewInt(den), bigL)
 			a := fromBig(new(big.Int).Mul(big.NewInt(num), inv))
-			for _, t := range []int{0, 4} {
+			torsion := []int{0, 4}
+			if num >= -3 && num <= 3 && den <= 3 {
+				torsion = []int{0, 2, 3, 4}
+			}
+			for _, t := range torsion {
 				name := fmt.Sprint(num, "/", den, "+", t)
 				A := plus(base(a), tors[t]).Bytes()
 				found := 0
@@ -203,6 +241,82 @@ func main() {
 					add(class, A, R, S, d)
 				}
 			}
+		}
+	}
+	// valid signatures that meet the special cases of the main loop
+	seen := map[string]int{}
+	for j := 0; seen["loop-through-neutral"] < 8 || seen["loop-doubling"] < 8; j++ {
+		c := int64(4 + j%9)
+		if j%2 == 1 {
+			c = -c
+		}
+		a, d := small(c), dig(fmt.Sprint("ld", j))
+		A := base(a).Bytes()
+		R, S := sign(a, uni(fmt.Sprint("lr", j)), A, nil, d)
+		class := loopBranch(c, fromLE(S), fromLE(hk(R, A, d).Bytes()))
+		if class != "" && seen[class] < 8 {
+			seen[class]++
+			add(class, A, R, S, d)
+		}
+	}
+	// keys with a component of order 8. The equation fixes the torsion part of R to -k*T8; the library's own
+	// Verify computes (L-k)*T8 instead. With r = 0 the point R itself has a small order.
+	for j := 0; j < 8; j++ {
+		for _, r := range []*edwards25519.Scalar{uni(fmt.Sprint("tr", j)), small(0)} {
+			a := uni(fmt.Sprint("ta", j))
+			A := plus(base(a), T8).Bytes()
+			for i, valid, library := 0, false, false; !valid || !library; i++ {
+				d := dig(fmt.Sprint("td", j, i))
+				R, S := sign(a, r, A, tors[j], d)
+				k := new(big.Int).Mod(fromLE(hk(R, A, d).Bytes()), big.NewInt(8)).Int64()
+				if (int64(j)+k)%8 == 0 && !valid {
+					valid = true
+					add("torsion-in-R", A, R, S, d)
+				}
+				if (int64(j)+k)%8 == new(big.Int).Mod(bigL, big.NewInt(8)).Int64() && !library {
+					library = true
+					add("R-of-library-verify", A, R, S, d)
+				}
+			}
+		}
+	}
+	// other encodings of a small-order R for which the equation holds
+	for i, T := range tors {
+		y := T.Bytes()
+		sgn := y[31] & 0x80
+		y[31] &= 0x7f
+		var encs [][]byte
+		if Y := fromLE(y); Y.Cmp(big.NewInt(19)) < 0 {
+			n := le(new(big.Int).Add(Y, p))
+			encs = append(encs, append(append([]byte{}, n[:31]...), n[31]|sgn), append(append([]byte{}, n[:31]...), n[31]|sgn^0x80))
+		}
+		if i == 0 || i == 4 {
+			encs = append(encs, flip(T.Bytes(), 255))
+		}
+		a := uni(fmt.Sprint("ea", i))
+		A := plus(base(a), T8).Bytes()
+		for e, R := range encs {
+			for j := 0; ; j++ {
+				d := dig(fmt.Sprint("ed", i, e, j))
+				k := hk(R, A, d)
+				if (new(big.Int).Mod(fromLE(k.Bytes()), big.NewInt(8)).Int64()+int64(i))%8 == 0 {
+					add("R-other-encoding", A, R, new(edwards25519.Scalar).Multiply(k, a).Bytes(), d)
+					break
+				}
+			}
+		}
+	}
+	// values of S at and around the limits
+	{
+		a, d := uni("sa"), dig("sd")
+		A := base(a).Bytes()
+		R, _ := sign(a, uni("sr"), A, nil, d)
+		one := big.NewInt(1)
+		for _, S := range []*big.Int{
+			new(big.Int).Sub(bigL, one), bigL, new(big.Int).Add(bigL, one),
+			new(big.Int).Lsh(one, 255), new(big.Int).Sub(new(big.Int).Lsh(one, 256), one),
+		} {
+			add("S-limit", A, R, le(S), d)
 		}
 	}
 	// [S]B - [k]A = neutral, with R set to what a naive conversion of the neutral element yields
@@ -227,6 +341,7 @@ func main() {
 	for i := int64(0); i < 19; i++ {
 		d := dig(fmt.Sprint("nc", i))
 		add("A-noncanonical", le(new(big.Int).Add(p, big.NewInt(i))), base(uni("x")).Bytes(), uni("x").Bytes(), d)
+		add("A-noncanonical", flip(le(new(big.Int).Add(p, big.NewInt(i))), 255), base(uni("x")).Bytes(), uni("x").Bytes(), d)
 	}
 	fmt.Println("{")
 	fmt.Println(`  "reference": "github.com/sage-x-project/sage core/crypto at 12e388c",`)

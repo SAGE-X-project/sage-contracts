@@ -35,9 +35,10 @@ describe("Ed25519Verifier", function () {
   it("covers every class of vectors", function () {
     expect(classes).to.include.members([
       "honest", "S+L", "R-plus-torsion", "mixed-order-key", "small-order-key-valid-equation", "small-multiple-key",
-      "unsupported-key", "neutral-result-forged-R", "neutral-R", "R-noncanonical", "A-noncanonical",
+      "unsupported-key", "neutral-result-forged-R", "neutral-R", "R-noncanonical", "A-noncanonical", "loop-doubling",
+      "loop-through-neutral", "torsion-in-R", "R-of-library-verify", "R-other-encoding", "S-limit",
     ]);
-    expect(vectors.cases.length).to.equal(351);
+    expect(vectors.cases.length).to.equal(459);
   });
 
   it("accepts signatures of fresh keys and refuses them for another key or message", async function () {
