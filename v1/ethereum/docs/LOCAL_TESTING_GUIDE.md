@@ -51,7 +51,11 @@ npm run deploy:all         # 거버넌스와 ERC-8004 레지스트리까지 전�
 - **AgentCardRegistry**: Multi-key 지원 및 ERC-8004 네이티브 구현 (`AgentCardStorage`를 상속합니다)
 
 `deploy:all`은 여기에 `SimpleMultiSig`, `TEEKeyRegistry`, `ERC8004IdentityRegistry`, `ERC8004ValidationRegistry`,
-`ERC8004ReputationRegistry`를 더 배포하고 주소를 `deployments/localhost-complete-latest.json`에 저장합니다.
+`ERC8004ReputationRegistry`를 더 배포합니다. AgentCard 주소는 똑같이 `localhost-latest.json`에, 나머지는
+`localhost-erc8004-latest.json`과 `localhost-governance-latest.json`에 저장합니다.
+
+배포가 중간에 멈추면 그때까지의 주소가 `"complete": false`로 표시된 기록 파일에 남고, 다음 배포는 이 파일의 내용을
+보여 주고 멈춥니다. 로컬 노드에서는 `npm run clean:deployments`로 그 파일을 지우고 다시 배포하면 됩니다.
 
 배포한 계정이 레지스트리와 hook의 소유자가 됩니다. 다른 주소로 넘기려면 `NEW_OWNER_ADDRESS`를 지정합니다. 새 소유자가
 두 컨트랙트에 `acceptOwnership()`을 호출해야 넘어갑니다:

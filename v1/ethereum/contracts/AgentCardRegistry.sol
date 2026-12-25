@@ -321,8 +321,10 @@ contract AgentCardRegistry is
      * @dev Reverts when the key is not listed by this agent. Revoking the current KEM key also clears
      *      kemPublicKey, so that a revoked key is never offered for encryption.
      *
-     *      Works while the registry is paused, because a key that has leaked must go at any time. The last key
-     *      cannot be revoked: add another one first, or deactivate the agent, which also works during a pause.
+     *      Works while the registry is paused, because a key that has leaked must go at any time. Only the last
+     *      key in the list cannot be revoked. That key can be an X25519 key, so a call can leave the agent
+     *      without a signing key, and during a pause no key can be added. Add another signing key first, or
+     *      deactivate the agent, which also works during a pause.
      * @param agentId Agent identifier
      * @param keyHash Identifier of the key to revoke, as in the agent's keyHashes
      */
@@ -478,7 +480,7 @@ contract AgentCardRegistry is
     }
 
     /**
-     * @dev Reverts unless `signature` proves control of the key that is being listed.
+     * @dev Reverts unless key and `signature` have the form of the key type and the proof of a signing key is valid.
      *
      * - ECDSA (secp256k1): the 65-byte key 0x04 || X || Y, and a signature r || s || v over the proof digest
      *   with v in {0, 1} and a low s. The one accepted key encoding also keeps the aliases of one key (33 and
@@ -766,8 +768,8 @@ contract AgentCardRegistry is
 
     /**
      * @notice Always reverts; register with commitRegistration and registerAgentWithParams
-     * @dev Part of the ERC-8004 interface, which passes neither keys nor proofs. SAGE registers no agent without
-     *      them (chapter 06 section 4).
+     * @dev Part of the ERC-8004 interface, which passes neither keys nor proofs. The registry takes no signing key
+     *      without a proof (chapter 06 section 4).
      *
      * @param agentId Not used
      * @param endpoint Not used

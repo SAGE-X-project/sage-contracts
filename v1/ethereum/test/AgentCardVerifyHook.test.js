@@ -16,7 +16,7 @@
 
 import { expect } from "chai";
 import { parseEther, keccak256, AbiCoder, Wallet, ZeroAddress } from "ethers";
-import { network } from "hardhat";
+import hre, { network } from "hardhat";
 
 // Initialize ethers from network connection
 const { ethers } = await network.connect();
@@ -598,6 +598,9 @@ describe("AgentCardVerifyHook", function () {
          * Priority: P1 High
          */
         it("H2.5.2: Should have reasonable gas costs for validation", async function () {
+            // A run with --coverage adds code to the contracts, which costs gas
+            if (hre.globalOptions.coverage) this.skip();
+
             // GIVEN: Valid registration data
             const did = "did:sage:ethereum:0x1234567890123456789012345678901234567890";
             const keys = [validKey1];

@@ -5,8 +5,9 @@
  * Usage:
  *   npx hardhat run scripts/verify-agentcard.js --network <network>
  *
- * Reads deployments/<network>-latest.json, which scripts/deploy-agentcard.js writes. Run it from the commit that the
- * record names, with the same compiler settings.
+ * Reads deployments/<network>-latest.json, the latest complete record of scripts/deploy-agentcard.js or
+ * scripts/deploy-all-contracts.js. Run it in a clean clone of the commit that the record names, after npm ci: the script
+ * compiles all contracts again and stops if the compiler input is not the one of the deployment.
  *
  * Environment (.env is read as well), see scripts/lib/networks.js for the names of each network:
  *   <network>_RPC_URL   RPC URL
@@ -14,27 +15,11 @@
  */
 import hre from 'hardhat';
 import { verifyContract } from '@nomicfoundation/hardhat-verify/verify';
-import {
-  compilerSettings,
-  loadRecord,
-  saveRecord,
-  sourceCommit,
-  verificationPlan,
-  verifyContracts
-} from './lib/agentcard.js';
+import { verificationPlan, verifyContracts } from './lib/agentcard.js';
+import { rebuild, requireSameBuild } from './lib/build.js';
 import { explorerUrl, identifyNetwork, networkEntry, prepareVerifyEnvironment } from './lib/networks.js';
+import { loadRecord, saveRecord } from './lib/records.js';
 import { describeError } from './lib/secrets.js';
-
-function warnAboutSources(record) {
-  const source = sourceCommit();
-  if (record.source?.commit !== source.commit || source.modified) {
-    console.log(`\n The record names commit ${record.source?.commit ?? 'unknown'}; the sources here differ from it or`);
-    console.log(' cannot be compared. The verification fails if the bytecode is another one.');
-  }
-  if (JSON.stringify(record.compiler) !== JSON.stringify(compilerSettings(hre.config))) {
-    console.log('\n The record names other compiler settings than the ones used here.');
-  }
-}
 
 async function main() {
   console.log(`\n AgentCard Contract Verification\n${'='.repeat(80)}`);
@@ -48,15 +33,17 @@ async function main() {
   const plan = verificationPlan(selected, record);
   prepareVerifyEnvironment(selected);
   console.log(` Network: ${selected.name} (${selected.id}, chain ID ${selected.chainId})`);
-  console.log(` Deployed at: ${record.deployedAt}`);
-  warnAboutSources(record);
+  console.log(` Deployed at: ${record.deployedAt}, commit ${record.source.commit}`);
+  console.log(' Compiling all contracts again...');
+  await rebuild(hre);
+  await requireSameBuild(hre, record);
 
   const connection = await hre.network.create();
   await identifyNetwork(connection);
   await connection.close();
 
   const result = await verifyContracts(record, plan, (args) => verifyContract(args, hre), console.log);
-  saveRecord(selected, result);
+  saveRecord(result);
 
   console.log('\n Summary:');
   for (const [name, { address, verified }] of Object.entries(result.contracts)) {

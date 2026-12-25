@@ -46,15 +46,27 @@
 - **v1:** `AgentCardRegistry` emits the new events `RegistrationStakeUpdated`,
   `ActivationDelayUpdated` and `VerifyHookUpdated`, each with the old and the new
   value.
-- **v1 scripts:** `deploy-agentcard.js` and `verify-agentcard.js` run with
-  Hardhat 3. They take the network from the connection and compare its chain ID,
-  need the RPC URL and the key in the environment, and do not print them. The
-  deployment tries the Ed25519 verifier before it deploys the registry, records
-  the commit, the compiler settings and the owners, and offers registry and hook
-  to `NEW_OWNER_ADDRESS`. Both build profiles of `hardhat.config.js` have the
-  same settings, so that a verification builds the deployed bytecode. A run on
-  the simulated network of Hardhat saves no record any more. `ETHERSCAN_API_KEY`
-  is the key for all explorers of Etherscan.
+- **v1 scripts:** `deploy-agentcard.js`, `deploy-all-contracts.js`,
+  `deploy-erc8004.js` and `verify-agentcard.js` run with Hardhat 3 and share one
+  implementation. They compare the chain ID of the node, need the RPC URL and the
+  key in the environment, and do not print them. The deployment tries the Ed25519
+  verifier before it deploys the registry and offers registry and hook to
+  `NEW_OWNER_ADDRESS`. On a public network it compiles all contracts again and
+  needs a commit that a remote-tracking branch contains.
+- **v1 records:** a run writes each address before it sends the transaction and
+  marks the record as complete at the end. A new deployment stops while the
+  record of an unfinished one exists. A record holds the commit, the owners and,
+  for each contract, the compiler settings and the hash of the complete compiler
+  input; `verify-agentcard.js` refuses an incomplete record and another input.
+  `deploy-all-contracts.js` writes one record each for AgentCard, ERC-8004 and
+  governance instead of `<network>-complete-latest.json`. A run on the simulated
+  network of Hardhat saves nothing, and `npm run clean:deployments` removes only
+  the records of the local node.
+- **v1 configuration:** `VIA_IR`, `OPTIMIZER_RUNS` and `COVERAGE` do not change
+  the compiler settings any more, both build profiles have the same settings, and
+  the Kaia mainnets need `MAINNET_PRIVATE_KEY` like the other mainnets.
+  `ETHERSCAN_API_KEY` is the key for all explorers of Etherscan. `npm run
+  coverage` works again.
 - Added `v1/abi/Ed25519Verifier.json`, and vendored the Ed25519 part of Smooth
   CryptoLib at `d714e98` in `v1/ethereum/contracts/vendor/scl`.
 - Reorganised the repository by spec version. `v1/` (0.9.0-draft.1) holds the

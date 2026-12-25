@@ -18,104 +18,99 @@ npm run deploy:all
 
 ### 2. 배포 결과 확인
 
-배포가 완료되면 다음과 같은 출력을 볼 수 있습니다:
+배포가 완료되면 다음과 같은 출력을 볼 수 있습니다. 주소와 트랜잭션 해시는 결과를 기다리기 전에 먼저 나옵니다:
 
 ```
+ SAGE Deployment of All Contracts
 ================================================================================
- SAGE Complete Contract Deployment
-================================================================================
+ Network: localhost (localhost, chain ID 31337)
+ Commit: <commit>
+ Deployer: 0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266, balance 10000.0
 
- Network: localhost (Chain ID: 31337)
- Deployment ID: localhost
- Deployer: 0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266
- Balance: 10000.0 ETH
-================================================================================
+ Deploying AgentCardVerifyHook...
+    Record: deployments/localhost-agentcard-1729123456789.json, incomplete until the end
+    Address: 0x5FbDB2315678afecb367f032d93F642f64180aa3, nonce 0
+    Tx: 0x...
+    Block: 1, gas used: 899225
 
- [PHASE 1] Deploying Governance Contracts
---------------------------------------------------------------------------------
-
- [1/8] Deploying SimpleMultiSig...
-    Address: 0x5FbDB2315678afecb367f032d93F642f64180aa3
-    Gas: 1354390
-    Block: 1
-
- [2/8] Deploying TEEKeyRegistry...
-    Address: 0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512
-    Gas: 2945663
-    Block: 2
-
- [PHASE 2] Deploying ERC-8004 Registries
---------------------------------------------------------------------------------
-
- [3/8] Deploying ERC8004IdentityRegistry...
-    Address: 0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0
-    Gas: 1081410
-    Block: 3
-
- [4/8] Deploying ERC8004ValidationRegistry...
-    Constructor args: minStake=0.01 ETH, minValidators=3, consensusThreshold=66%
-    Address: 0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9
-    Gas: 2204659
-    Block: 4
-
- [5/8] Deploying ERC8004ReputationRegistry...
-    Address: 0xDc64a140Aa3E981100a9becA4E685f962f0cF6C9
-    Gas: 1062946
-    Block: 5
-
- [PHASE 3] Deploying AgentCard System
---------------------------------------------------------------------------------
-
- [6/8] Deploying AgentCardVerifyHook...
-    Address: 0x5FC8d32690cc91D4c39d9d3abcBD16989F875707
-    Gas: 899225
-    Block: 6
-
- [7/8] Deploying Ed25519Verifier...
-    Address: 0x0165878A594ca255338adfa4d48449f69242Eb8F
-    Gas: 2052334
-    Block: 7
+ Deploying Ed25519Verifier...
+    Address: 0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512, nonce 1
+    Tx: 0x...
+    Block: 2, gas used: 2052334
     Accepts a valid signature and refuses an invalid one
 
- [8/8] Deploying AgentCardRegistry...
-    Address: 0xa513E6E4b8f2a923D98304ec87F64353C4D5C853
-    Gas: 5147626
-    Block: 8
+ Deploying AgentCardRegistry...
+    Address: 0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0, nonce 2
+    Tx: 0x...
+    Block: 3, gas used: 5147638
 
-================================================================================
- Deployment Complete!
-================================================================================
+ Saved: deployments/localhost-agentcard-1729123456789.json, deployments/localhost-latest.json
 
- Governance Contracts:
-   SimpleMultiSig:              0x5FbDB2315678afecb367f032d93F642f64180aa3
-   TEEKeyRegistry:              0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512
+ AgentCard contracts:
+   AgentCardVerifyHook:        0x5FbDB2315678afecb367f032d93F642f64180aa3
+   Ed25519Verifier:            0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512
+   AgentCardRegistry:          0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0
+   Gas used:                   8099197
 
- ERC-8004 Registries:
-   IdentityRegistry:            0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0
-   ReputationRegistry:          0xDc64a140Aa3E981100a9becA4E685f962f0cF6C9
-   ValidationRegistry:          0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9
+ Owners:
+   AgentCardRegistry:          0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266
+   AgentCardVerifyHook:        0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266
 
- AgentCard System:
-   AgentCardRegistry:           0xa513E6E4b8f2a923D98304ec87F64353C4D5C853
-   AgentCardVerifyHook:         0x5FC8d32690cc91D4c39d9d3abcBD16989F875707
-   Ed25519Verifier:             0x0165878A594ca255338adfa4d48449f69242Eb8F
+ To give both contracts to another owner, call transferOwnership(address) on each of them, or set
+ NEW_OWNER_ADDRESS for the next deployment. The new owner then has to call acceptOwnership().
 
- Total Gas Used:                16748253
+ Deploying ERC8004ValidationRegistry...
+    Record: deployments/localhost-erc8004-1729123456789.json, incomplete until the end
+    Address: 0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9, nonce 3
+    Tx: 0x...
+    Block: 4, gas used: 2204659
 
- Deployment Files:
-   Timestamped: deployments/localhost-complete-1234567890.json
-   Latest:      deployments/localhost-complete-latest.json
+ Deploying ERC8004ReputationRegistry...
+    Address: 0xDc64a140Aa3E981100a9becA4E685f962f0cF6C9, nonce 4
+    Tx: 0x...
+    Block: 5, gas used: 1062946
 
- Next Steps:
-   1. Verify contracts on block explorer
-   2. Run integration tests
-   3. Configure contract interactions
+ Deploying ERC8004IdentityRegistry...
+    Address: 0x5FC8d32690cc91D4c39d9d3abcBD16989F875707, nonce 5
+    Tx: 0x...
+    Block: 6, gas used: 1081410
+
+ Saved: deployments/localhost-erc8004-1729123456789.json, deployments/localhost-erc8004-latest.json
+
+ ERC-8004 registries:
+   ERC8004ValidationRegistry:  0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9
+   ERC8004ReputationRegistry:  0xDc64a140Aa3E981100a9becA4E685f962f0cF6C9
+   ERC8004IdentityRegistry:    0x5FC8d32690cc91D4c39d9d3abcBD16989F875707
+   Gas used:                   4349015
+
+ Deploying SimpleMultiSig...
+    Record: deployments/localhost-governance-1729123456789.json, incomplete until the end
+    Address: 0x0165878A594ca255338adfa4d48449f69242Eb8F, nonce 6
+    Tx: 0x...
+    Block: 7, gas used: 1354390
+
+ Deploying TEEKeyRegistry...
+    Address: 0xa513E6E4b8f2a923D98304ec87F64353C4D5C853, nonce 7
+    Tx: 0x...
+    Block: 8, gas used: 2945663
+
+ Saved: deployments/localhost-governance-1729123456789.json, deployments/localhost-governance-latest.json
+
+ Governance contracts:
+   SimpleMultiSig:             0x0165878A594ca255338adfa4d48449f69242Eb8F
+   TEEKeyRegistry:             0xa513E6E4b8f2a923D98304ec87F64353C4D5C853
+   Gas used:                   4300053
 ```
+
+배포가 중간에 멈추면 그때까지의 주소가 `"complete": false`로 표시된 기록 파일에 남고, 다음 배포는 그 내용을 보여 주고
+멈춥니다. 로컬 노드의 기록은 `npm run clean:deployments`로 지웁니다.
 
 ### 3. 배포된 컨트랙트 주소 확인
 
 ```bash
-cat deployments/localhost-complete-latest.json
+cat deployments/localhost-latest.json             # AgentCard
+cat deployments/localhost-erc8004-latest.json     # ERC-8004 레지스트리
+cat deployments/localhost-governance-latest.json  # 거버넌스
 ```
 
 ## 주요 명령어
@@ -145,7 +140,7 @@ npm run deploy:all
 # AgentCard만 배포
 npm run deploy:localhost
 
-# 테스트넷 배포
+# 테스트넷 배포 (npm ci를 마친 새 clone에서 실행한다. README.md의 Deployment 참고)
 npm run deploy:all:ethereum:sepolia  # Ethereum Sepolia
 npm run deploy:all:kaia:kairos       # Kaia Kairos
 npm run deploy:all:bsc:testnet       # BSC Testnet
@@ -190,7 +185,7 @@ import fs from "node:fs";
 import { network } from "hardhat";
 
 const { ethers } = await network.create();
-const { contracts } = JSON.parse(fs.readFileSync("deployments/localhost-complete-latest.json"));
+const { contracts } = JSON.parse(fs.readFileSync("deployments/localhost-erc8004-latest.json"));
 const identity = await ethers.getContractAt("ERC8004IdentityRegistry", contracts.ERC8004IdentityRegistry.address);
 
 // Agent 등록: 트랜잭션을 보낸 계정이 agent의 주소가 된다. 계정 하나는 agent 하나만 등록할 수 있다
@@ -212,7 +207,7 @@ import fs from "node:fs";
 import { network } from "hardhat";
 
 const { ethers } = await network.create();
-const { contracts } = JSON.parse(fs.readFileSync("deployments/localhost-complete-latest.json"));
+const { contracts } = JSON.parse(fs.readFileSync("deployments/localhost-erc8004-latest.json"));
 const validation = await ethers.getContractAt("ERC8004ValidationRegistry", contracts.ERC8004ValidationRegistry.address);
 const [, serverAgent] = await ethers.getSigners();
 
@@ -241,7 +236,7 @@ import fs from "node:fs";
 import { network } from "hardhat";
 
 const { ethers } = await network.create();
-const { contracts } = JSON.parse(fs.readFileSync("deployments/localhost-complete-latest.json"));
+const { contracts } = JSON.parse(fs.readFileSync("deployments/localhost-latest.json"));
 const registry = await ethers.getContractAt("AgentCardRegistry", contracts.AgentCardRegistry.address);
 const [owner] = await ethers.getSigners();
 const { chainId } = await ethers.provider.getNetwork();
@@ -294,7 +289,7 @@ Console에서:
 ```javascript
 // 네트워크에 연결하고 배포 정보 로드
 const { ethers } = await network.create()
-const { contracts } = JSON.parse(fs.readFileSync("deployments/localhost-complete-latest.json"))
+const { contracts } = JSON.parse(fs.readFileSync("deployments/localhost-latest.json"))
 
 // 컨트랙트 가져오기
 const registry = await ethers.getContractAt("AgentCardRegistry", contracts.AgentCardRegistry.address)
@@ -312,7 +307,7 @@ await registry.getAgentsByOwner((await ethers.getSigners())[0].address)
 
 **해결책**: 배포자 계정 잔액 확인
 ```bash
-npm run check-balance
+npm run check-balance -- --network localhost
 ```
 
 ### 문제: "Nonce too high" 오류
@@ -343,7 +338,7 @@ npm run deploy:all
 
 상세한 사용 방법은 다음 문서를 참고하세요:
 
-- **전체 배포 가이드**: [docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md)
+- **전체 배포 가이드**: [README.md](README.md#deployment)
 - **ERC-8004 명세**: [contracts/erc-8004/standalone/README.md](contracts/erc-8004/standalone/README.md)
 - **Hardhat 설정**: [hardhat.config.js](hardhat.config.js)
 

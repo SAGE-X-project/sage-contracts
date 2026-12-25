@@ -138,17 +138,33 @@ All tests must pass.
 
 ## Deployment
 
-The registry cannot be changed after its deployment. `scripts/deploy-agentcard.js` therefore stops
+The registry cannot be changed after its deployment. Deploy to a public network, and verify, from a clean clone:
 
-- if the RPC URL or the key of the deployer is not in the environment (the script never prints them), or if the deployer
+```bash
+git clone https://github.com/sage-x-project/sage-contracts.git
+cd sage-contracts/v1/ethereum
+npm ci
+```
+
+`npm ci` installs exactly the dependencies of `package-lock.json`, which are part of the bytecode. The deployment scripts
+compile all contracts again on a public network, also with `--no-compile`, and they stop
+
+- if the RPC URL or the key of the deployer is not in the environment (the scripts never print them), or if the deployer
   has no balance
 - if the node answers with another chain ID than the one of the network in `hardhat.config.js`
-- if the sources have changes that are not committed, on a public network
-- before it deploys the registry, if the Ed25519 verifier refuses a valid signature or accepts an invalid one
+- if the sources have changes that are not committed, or if no remote-tracking branch contains the commit, on a public
+  network
+- if an earlier deployment to the network did not finish, see [Deployment Records](#deployment-records)
+- if the code on the chain is not the one of the build
+- before the registry, if the Ed25519 verifier refuses a valid signature or accepts an invalid one
 
 The account of the deployer owns the registry and the hook. Set `NEW_OWNER_ADDRESS` to offer both to another account,
 for example a multi-signature wallet. The new owner then has to call `acceptOwnership()` on both contracts; until then
 the deployer stays the owner. `transferOwnership(address)` does the same later.
+
+`scripts/deploy-agentcard.js` (`npm run deploy:<network>`) deploys the three AgentCard contracts.
+`scripts/deploy-all-contracts.js` (`npm run deploy:all:<network>`) does the same and then deploys the ERC-8004 registries
+and the governance contracts, which stay with the deployer.
 
 ### Deploy to Testnet
 
@@ -204,36 +220,42 @@ npm run deploy:localhost
 
 ## Deployment Output
 
-After successful deployment, you'll see:
+The scripts print address and nonce of a contract before they send its transaction, and the hash of the transaction
+before they wait for it:
 
 ```
-================================================================================
- Deployment Complete!
-================================================================================
+ Deploying AgentCardRegistry...
+    Address: 0x..., nonce 2
+    Tx: 0x...
+    Block: 3, gas used: 5147638
 
- Summary:
-   Network:              kaia-kairos
-   Chain ID:             1001
-   Commit:               0123...
-   AgentCardRegistry:    0x...
-   AgentCardVerifyHook:  0x...
-   Ed25519Verifier:      0x...
-   Total Gas Used:       ~8,100,000
+ Saved: deployments/kaia-kairos-agentcard-1729123456789.json, deployments/kaia-kairos-latest.json
+
+ AgentCard contracts:
+   AgentCardVerifyHook:        0x...
+   Ed25519Verifier:            0x...
+   AgentCardRegistry:          0x...
+   Gas used:                   8099197
 
  Owners:
-   AgentCardRegistry:    0x...
-   AgentCardVerifyHook:  0x...
-
- Next: npx hardhat run scripts/verify-agentcard.js --network kairos
+   AgentCardRegistry:          0x...
+   AgentCardVerifyHook:        0x...
 ```
 
-Deployment information is saved in:
-- `deployments/{network}-agentcard-{timestamp}.json` - Timestamped deployment
-- `deployments/{network}-latest.json` - Latest deployment (for verification)
+### Deployment Records
 
-Both files hold the addresses, the constructor arguments, the commit of the sources, the compiler settings and the owners.
-Git ignores them, so enter a public deployment in [`../docs/DEPLOYMENTS.md`](../docs/DEPLOYMENTS.md). A run without
-`--network` deploys to a simulated network that ends with the script and saves nothing.
+A run writes `deployments/{network}-agentcard-{timestamp}.json` before each transaction and marks it with
+`"complete": true` only after every step has succeeded. Then it also writes `deployments/{network}-latest.json`, which
+the verification reads. [`deployments/README.md`](deployments/README.md) describes the content.
+
+A run that stops half way leaves its record with `"complete": false`. It names every address, also of a transaction whose
+answer was lost. The next deployment to this network prints what the record contains and stops. Look the addresses up on
+the chain, move the file out of `deployments/`, and start again; a run never continues an earlier one. The earlier
+complete record stays as it is, and `verify-agentcard.js` says when a newer deployment did not finish.
+
+Git ignores the records, so enter a public deployment in [`../docs/DEPLOYMENTS.md`](../docs/DEPLOYMENTS.md). Without a
+network, neither from `--network` nor from the environment variable `HARDHAT_NETWORK`, the scripts deploy to a simulated
+network that ends with the script, and save nothing.
 
 ## Deployed Contracts
 
@@ -276,26 +298,28 @@ contracts/ethereum/
 │   └── deprecated/                 - -   Legacy contracts
 │
 ├── scripts/                 # Deployment scripts
-│   ├── deploy-agentcard.js         -  Multi-chain deployment
+│   ├── deploy-agentcard.js         -  AgentCard contracts
+│   ├── deploy-erc8004.js           -  Standalone ERC-8004 registries
+│   ├── deploy-all-contracts.js     -  AgentCard, ERC-8004 and governance contracts
 │   ├── verify-agentcard.js         -  Contract verification
-│   ├── lib/                        -  Networks, checks and records of these scripts
+│   ├── lib/                        -  Networks, build, checks, transactions and records of these scripts
 │   ├── test-deployed-contract.js   -  Registers an agent on a local deployment
 │   ├── check-balance.js            -  Balance checker
 │   ├── flatten-contracts.sh        -  Contract flattening
 │   ├── generate-key-from-mnemonic.js -  Key generation
-│   ├── port-manager.sh             -  Local node management
-│   └── deprecated/                 - -   Legacy scripts
+│   └── port-manager.sh             -  Local node management
 │
 ├── test/                    # Test files
 │   ├── *.test.js                   -  See Test Coverage below
 │   ├── governance/                 -  Governance tests
-│   ├── helpers/                    -  Keys, proofs and deployment for the tests
+│   ├── helpers/                    -  Keys, proofs, deployment and a failing node for the tests
 │   └── vectors/                    -  Test vectors
 │
 ├── deployments/             # Deployment records
 │   ├── README.md                   -  Multi-chain deployment guide
-│   ├── {network}-latest.json        Latest deployment per network
-│   └── {network}-agentcard-{timestamp}.json  Historical deployments
+│   ├── {network}-latest.json        Latest complete AgentCard deployment
+│   ├── {network}-{kind}-latest.json Same for erc8004 and governance
+│   └── {network}-{kind}-{timestamp}.json  Every run, also an incomplete one
 │
 ├── hardhat.config.js        # Hardhat configuration
 ├── package.json             # NPM scripts and dependencies
@@ -376,7 +400,7 @@ npm run flatten           # Flatten contracts for verification
 
 ```bash
 npm run clean             # Clean artifacts and cache
-npm run clean:deployments # Remove deployment files
+npm run clean:deployments # Remove the records of the local node
 npm run clean:all         # Clean everything
 npm run clean:deep        # Clean + remove node_modules
 ```
@@ -396,7 +420,7 @@ npm run clean:deep        # Clean + remove node_modules
 | Access | RegistryAccess.test.js | 27 | Activation, settings, operators, records of key use, X25519 entries of several agents |
 | Stake | RegistryStake.test.js | 65 | Deposits, deactivation, closing, pause, balance after random sequences of calls |
 | Entry | RegistryEntry.test.js | 25 | Record of changes, closed agents, limits of the delays, settings and their events |
-| Scripts | DeploymentScripts.test.js | 20 | Networks, environment, check of the verifier, records, source verification |
+| Scripts | DeploymentScripts.test.js | 43 | Networks, environment, sources and build, check of the verifier, offers, failing nodes, records, source verification |
 | Phase 6 | Governance tests | 63 | Multi-sig, TEE keys, timelock, integration |
 
 **Phase 6 - Governance Tests:**
@@ -408,7 +432,7 @@ npm run clean:deep        # Clean + remove node_modules
 | TimelockController.test.js | 18 | Time-locked governance operations |
 | GovernanceIntegration.test.js | 10 | End-to-end governance workflows |
 
-**Total**: 420
+**Total**: 443
 
 ### Key Test Areas
 
@@ -549,9 +573,8 @@ npm test -- --grep "AgentCard"
 
 ### Documentation
 
-- [ERC-8004 Standard](../erc-8004/README.md)
+- [ERC-8004 Contracts](contracts/erc-8004/standalone/README.md)
 - [Deployment Guide](deployments/README.md)
-- [Test Verification Matrix](VERIFICATION_MATRIX.md)
 - [Main Contracts README](../README.md)
 
 ### Network Faucets

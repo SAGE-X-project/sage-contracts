@@ -75,7 +75,7 @@ const networks = {
     chainId: 8217,
     accounts: process.env.MAINNET_PRIVATE_KEY
       ? [process.env.MAINNET_PRIVATE_KEY]
-      : (process.env.PRIVATE_KEY ? [process.env.PRIVATE_KEY] : []),
+      : [],
     gasPrice: parseGasPrice("GAS_PRICE_GWEI", "250"),
     gas: gasLimit(),
     timeout: 60000,
@@ -89,7 +89,7 @@ const networks = {
     chainId: 8217,
     accounts: process.env.MAINNET_PRIVATE_KEY
       ? [process.env.MAINNET_PRIVATE_KEY]
-      : (process.env.PRIVATE_KEY ? [process.env.PRIVATE_KEY] : []),
+      : [],
     gasPrice: parseGasPrice("GAS_PRICE_GWEI", "250"),
     gas: gasLimit(),
     timeout: 60000,
@@ -223,22 +223,13 @@ const networks = {
 // SOLIDITY COMPILER CONFIGURATION
 // ============================================
 
-// Adjust optimizer runs for coverage to handle deep stacks
-const optimizerRuns = process.env.COVERAGE
-  ? 800  // Higher runs for coverage to reduce stack depth
-  : parseIntSetting("OPTIMIZER_RUNS", 200);
-
-// viaIR setting: Enable only when needed to avoid verification issues
-// Note: viaIR can cause Etherscan/block explorer verification failures
-// Enable with VIA_IR=true environment variable if you need it for stack depth issues
-const useViaIR = process.env.VIA_IR === "true" || process.env.COVERAGE === "true";
-
+// No environment variable changes these settings, because an explorer has to rebuild the same bytecode.
 const solidityConfig = {
   version: "0.8.20",
   settings: {
     optimizer: {
       enabled: true,
-      runs: optimizerRuns,
+      runs: 200,
       details: {
         yul: true,
         yulDetails: {
@@ -247,7 +238,7 @@ const solidityConfig = {
         }
       }
     },
-    viaIR: useViaIR,  // Conditional: only enable when explicitly needed
+    viaIR: false,
     evmVersion: "shanghai",
     metadata: {
       bytecodeHash: "ipfs",
@@ -274,19 +265,13 @@ const solidityConfig = {
   ]
 };
 
+const compiler = { version: solidityConfig.version, settings: solidityConfig.settings };
+
 const buildProfile = {
-  compilers: [{ version: solidityConfig.version, settings: solidityConfig.settings }],
-  // The vendored curve arithmetic has blocks that the IR pipeline cannot place on the stack.
-  overrides: Object.fromEntries(
-    [
-      "contracts/crypto/Ed25519Verifier.sol",
-      "contracts/test/Ed25519VerifierHarness.sol",
-      "contracts/vendor/scl/src/lib/libSCL_EIP6565.sol"
-    ].map((file) => [
-      file,
-      { version: solidityConfig.version, settings: { ...solidityConfig.settings, viaIR: false } }
-    ])
-  ),
+  compilers: [compiler],
+  // Compiled on its own. Together with other contracts it would get their import remappings, which are part of the
+  // metadata in the bytecode, and an explorer could not rebuild that from the sources of this contract.
+  overrides: { "contracts/crypto/Ed25519Verifier.sol": compiler },
   exclude: solidityConfig.exclude
 };
 

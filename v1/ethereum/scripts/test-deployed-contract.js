@@ -11,8 +11,8 @@
 import assert from 'node:assert/strict';
 import { network } from 'hardhat';
 import { keyId, newEd25519Key, newSecp256k1Key, newX25519Key } from '../test/helpers/keyProof.js';
-import { loadRecord } from './lib/agentcard.js';
 import { identifyNetwork } from './lib/networks.js';
+import { loadRecord } from './lib/records.js';
 import { describeError } from './lib/secrets.js';
 
 const COMMIT_DELAY = 60;

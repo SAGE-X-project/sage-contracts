@@ -41,7 +41,9 @@ one, so register there with a new DID and new keys.
 - **Key proofs.** `registerAgentWithParams` and `addKey` verify the proof of
   possession of chapter 06 section 4 for secp256k1 and Ed25519 keys. The
   `signature` of an X25519 key must be empty, because the specification defines
-  no proof for it. A proof binds the key to the DID, not to a chain or a registry.
+  no proof for it. An agent can have X25519 keys only, and such an agent has no
+  key with a proof. A proof binds the key to the DID, not to a chain or a
+  registry.
 - **DID form.** `AgentCardVerifyHook` accepts a DID only in its canonical form
   (chapter 06 section 2), `did:sage:ethereum:` followed by an identifier in the
   grammar of section 1, with at most 256 bytes. The owner of the registry can
@@ -49,7 +51,9 @@ one, so register there with a new DID and new keys.
 - **One encoding.** A secp256k1 key must be the 65 bytes `0x04 || X || Y`.
 - **`revokeKey`** accepts a key that the agent lists, and clears `kemPublicKey`
   when it revokes that key. The remaining keys keep their order, because
-  verifiers select the first eligible key of the list.
+  verifiers select the first eligible key of the list. Only the last key in the
+  list cannot be revoked. It can be an X25519 key, so an agent can be left without
+  a signing key, and during a pause none can be added.
 - **`updateKEMKey`** lists the new key, and removes and revokes the key it
   replaces.
 - **Activation.** Anyone may call `activateAgent` for the first activation
@@ -100,11 +104,16 @@ one, so register there with a new DID and new keys.
   The registry itself keeps the used keys and the daily limit of commitments.
 - **Constructor and order.** Deploy `AgentCardVerifyHook()` and
   `Ed25519Verifier()`, then `AgentCardRegistry(hook, ed25519Verifier)`. The
-  verifier address is immutable. `ethereum/scripts/deploy-agentcard.js` follows
-  this order and tries a valid and an invalid signature on the verifier before
-  it deploys the registry. The deployer owns the registry and the hook. With
-  `NEW_OWNER_ADDRESS` the script offers both to another address, which has to
-  call `acceptOwnership()` on each of them.
+  verifier address is immutable. `ethereum/scripts/deploy-agentcard.js` and
+  `deploy-all-contracts.js` follow this order and try a valid and an invalid
+  signature on the verifier before they deploy the registry. The deployer owns
+  the registry and the hook. With `NEW_OWNER_ADDRESS` the scripts offer both to
+  another address, which has to call `acceptOwnership()` on each of them.
+- **Where to deploy from.** Deploy and verify from a clean clone after `npm ci`,
+  at a commit that is pushed. The record of a deployment names the commit and the
+  hash of the complete compiler input, which includes the dependencies, and the
+  verification refuses another input. See
+  [`ethereum/README.md`](../ethereum/README.md#deployment).
 
 Measured with Hardhat (solc 0.8.20, shanghai, 200 optimizer runs):
 

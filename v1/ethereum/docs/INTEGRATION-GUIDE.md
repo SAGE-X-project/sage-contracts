@@ -412,8 +412,10 @@ agent reads the count to see whether the entry is still the same. The count is n
 
 ### Revoke a Key at Any Time
 
-`revokeKey(agentId, keyHash)` works also while the registry is paused, because a leaked key has to go at any time. The
-last key of an agent cannot be revoked: add another key first or, while the registry is paused, deactivate the agent.
+`revokeKey(agentId, keyHash)` works also while the registry is paused, because a leaked key has to go at any time. Only
+the last key in the list of an agent cannot be revoked. That key can be an X25519 key, so an agent has no signing key
+after you revoke its only one. Add another signing key first or, while the registry is paused and none can be added,
+deactivate the agent.
 
 ### Operators
 
@@ -443,7 +445,7 @@ Pass an identifier to `getKey` or `revokeKey`. The key events carry the same val
 | X25519 (2) | `keccak256(abi.encode(agentId, keccak256(keyData)))` |
 
 A signing key has a proof and can be listed only once in the registry. An X25519 key has no proof, so several agents
-can list the same one, each with an entry of its own. To find the key for encryption, resolve the DID of the agent;
+can list the same one, each with an entry of its own, and an agent can have X25519 keys only. To find the key for encryption, resolve the DID of the agent;
 an X25519 key alone does not identify an agent.
 
 ### Complete Registration Example

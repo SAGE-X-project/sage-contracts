@@ -3,20 +3,19 @@
 // id         name in the files of deployments/
 // chainId    the chain the connection has to answer with
 // rpcUrl     environment variable that holds the RPC URL
-// privateKey environment variables that can hold the key of the deployer, the first one that is set counts
+// privateKey environment variable that holds the key of the deployer
 // apiKey     environment variable that holds the key of the block explorer
 // explorer   address page of the block explorer
 
 const ETHERSCAN_KEY = 'ETHERSCAN_API_KEY';
-const testnetKey = ['PRIVATE_KEY'];
-const mainnetKey = ['MAINNET_PRIVATE_KEY'];
-const kaiaMainnetKey = ['MAINNET_PRIVATE_KEY', 'PRIVATE_KEY'];
+const testnetKey = 'PRIVATE_KEY';
+const mainnetKey = 'MAINNET_PRIVATE_KEY';
 
 const kaiaMainnet = {
   id: 'kaia-mainnet',
   chainId: 8217,
   rpcUrl: 'KAIA_RPC_URL',
-  privateKey: kaiaMainnetKey,
+  privateKey: mainnetKey,
   apiKey: 'KAIA_API_KEY',
   explorer: 'https://kaiascan.io/account/'
 };
@@ -113,7 +112,8 @@ export const NETWORKS = {
     explorer: 'https://sepolia-optimism.etherscan.io/address/'
   },
   localhost: { id: 'localhost', chainId: 31337, local: true },
-  // The simulated network ends with the process. "default" is its name when no --network is given.
+  // The simulated network ends with the process. "default" is its name when neither --network nor
+  // HARDHAT_NETWORK selects a network.
   hardhat: { id: 'hardhat', chainId: 31337, local: true, inProcess: true },
   default: { id: 'hardhat', chainId: 31337, local: true, inProcess: true }
 };
@@ -136,8 +136,8 @@ export async function identifyNetwork(connection) {
   return entry;
 }
 
-function requireVariables(entry, groups, env) {
-  const missing = groups.filter((names) => !names.some((name) => env[name])).map((names) => names.join(' or '));
+function requireVariables(entry, names, env) {
+  const missing = names.filter((name) => !env[name]);
   if (missing.length > 0) {
     throw new Error(`Set ${missing.join(' and ')} in the environment to use the network "${entry.name}"`);
   }
@@ -145,7 +145,7 @@ function requireVariables(entry, groups, env) {
 
 /** Fails, with the names only, if the RPC URL or the key of a public network is not in the environment. */
 export function requireDeployEnvironment(entry, env = process.env) {
-  if (!entry.local) requireVariables(entry, [[entry.rpcUrl], entry.privateKey], env);
+  if (!entry.local) requireVariables(entry, [entry.rpcUrl, entry.privateKey], env);
 }
 
 /**
@@ -155,7 +155,7 @@ export function requireDeployEnvironment(entry, env = process.env) {
  */
 export function prepareVerifyEnvironment(entry, env = process.env) {
   const ownKey = entry.apiKey !== ETHERSCAN_KEY;
-  requireVariables(entry, [[entry.rpcUrl], ...(ownKey ? [] : [[ETHERSCAN_KEY]])], env);
+  requireVariables(entry, [entry.rpcUrl, ...(ownKey ? [] : [ETHERSCAN_KEY])], env);
   if (ownKey) env[ETHERSCAN_KEY] = env[entry.apiKey] || 'unnecessary';
 }
 
