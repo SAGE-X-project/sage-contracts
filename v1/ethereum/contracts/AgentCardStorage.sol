@@ -3,18 +3,15 @@ pragma solidity 0.8.20;
 
 /**
  * @title AgentCardStorage
- * @notice Isolated storage layer for AgentCard registry
- * @dev Separate storage enables future upgrades without data migration
- *
- * This contract provides the storage foundation for the SAGE Agent Card Registry.
- * It defines all data structures, mappings, and constants needed for agent
- * registration and key management.
+ * @notice State, types, constants and events of AgentCardRegistry
+ * @dev Kept apart from the logic to make both easier to read. The registry is not upgradeable: another
+ *      deployment starts with empty storage and takes nothing over from this one.
  *
  * Key Features:
  * - Multi-key support (ECDSA, Ed25519, X25519)
  * - Commit-reveal pattern for front-running protection
- * - Cross-chain replay protection via chainId
- * - Rate limiting for Sybil attack prevention
+ * - Commitments that are bound to one chain
+ * - Daily limit of commitments per account
  * - Public key reuse prevention
  *
  * @custom:security-contact security@sage.com
@@ -39,18 +36,8 @@ abstract contract AgentCardStorage {
 
     /**
      * @notice Agent metadata structure
-     * @dev Combines V4 multi-key support with V2/V3 security features
-     *
-     * Storage Layout (optimized for gas):
-     * - Slot 0: did (string - dynamic)
-     * - Slot 1: name (string - dynamic)
-     * - Slot 2: description (string - dynamic)
-     * - Slot 3: endpoint (string - dynamic)
-     * - Slot 4: keyHashes (bytes32[] - dynamic)
-     * - Slot 5: capabilities (string - dynamic)
-     * - Slot 6: owner (address - 20 bytes) + registeredAt (uint256 - 32 bytes)
-     * - Slot 7: updatedAt (uint256 - 32 bytes) + active (bool - 1 byte) + chainId (uint256 - 32 bytes)
-     * - Slot 8: kemPublicKey (bytes - dynamic, 32 bytes for X25519)
+     * @dev updatedAt starts as registeredAt. Every later call that changes the entry sets it: activation,
+     *      deactivation, closing, and every change of the keys, the endpoint or the capabilities.
      */
     struct AgentMetadata {
         string did;                 // W3C DID identifier (e.g., "did:sage:ethereum:0x...")
@@ -61,10 +48,10 @@ abstract contract AgentCardStorage {
         string capabilities;        // JSON-encoded capabilities string
         address owner;              // Agent owner address (controls the agent)
         uint256 registeredAt;       // Registration timestamp (block.timestamp)
-        uint256 updatedAt;          // Last update timestamp
+        uint256 updatedAt;          // Time of the last change (see above)
         bool active;                // Agent active status (time-locked on registration)
-        uint256 chainId;            // Chain ID where agent was registered (replay protection)
-        bytes kemPublicKey;         // X25519 KME public key for HPKE (32 bytes, optional)
+        uint256 chainId;            // Chain ID where agent was registered
+        bytes kemPublicKey;         // X25519 KEM public key for HPKE (32 bytes, or empty)
     }
 
     /**
@@ -75,11 +62,6 @@ abstract contract AgentCardStorage {
      * - ECDSA and Ed25519: `signature` is the proof of possession of SAGE 0.9.0-draft.1.1, chapter 06
      *   section 4, and the registry verifies it before it lists the key
      * - X25519: `signature` is empty, because the specification defines no proof for these keys
-     *
-     * Storage Layout:
-     * - Slot 0: keyType (uint8 - 1 byte) + keyData (bytes - dynamic)
-     * - Slot 1: signature (bytes - dynamic)
-     * - Slot 2: verified (bool - 1 byte) + registeredAt (uint256 - 32 bytes)
      */
     struct AgentKey {
         KeyType keyType;            // Type of cryptographic key
@@ -90,12 +72,9 @@ abstract contract AgentCardStorage {
     }
 
     /**
-     * @notice Registration parameters structure
-     * @dev Groups registerAgent parameters to avoid stack too deep errors
-     *
-     * This struct is used to pass registration data to registerAgent function.
-     * Grouping parameters into a struct reduces stack depth and enables
-     * compilation with complex functions.
+     * @notice Parameters of registerAgentWithParams
+     * @dev One struct keeps the function within the stack limit. keys, keyTypes and signatures have the same
+     *      length, and equal positions belong together.
      */
     struct RegistrationParams {
         string did;
@@ -111,26 +90,21 @@ abstract contract AgentCardStorage {
 
     /**
      * @notice Commit-reveal registration commitment
-     * @dev Prevents front-running attacks on valuable DIDs
+     * @dev Hides the DID and the keys until the registration
      *
      * Commit-Reveal Flow:
-     * 1. User calls commitRegistration(hash) with the deposit, which later becomes the stake
-     * 2. Wait COMMIT_MIN_DELAY (1 minute) to prevent instant reveal
-     * 3. User calls registerAgent(..., salt) with reveal data
-     * 4. Contract verifies hash matches commitment
-     * 5. If valid, register agent; otherwise revert
+     * 1. The account calls commitRegistration(hash) with the deposit, which later becomes the stake
+     * 2. It waits COMMIT_MIN_DELAY (1 minute) or longer, but at most COMMIT_MAX_DELAY (1 hour)
+     * 3. It calls registerAgentWithParams with the DID, the keys and the salt
+     * 4. The registry compares them with the hash, and registers the agent or reverts
      *
      * The commitment hash is calculated as:
      * keccak256(abi.encode(did, keys, owner, salt, chainId))
-     *
-     * Storage Layout:
-     * - Slot 0: commitHash (bytes32 - 32 bytes)
-     * - Slot 1: timestamp (uint256 - 32 bytes) + revealed (bool - 1 byte)
      */
     struct RegistrationCommitment {
-        bytes32 commitHash;         // keccak256(did, keys, owner, salt, chainId)
+        bytes32 commitHash;         // See above
         uint256 timestamp;          // Commitment timestamp
-        bool revealed;              // Whether commitment has been revealed
+        bool revealed;              // True after the registration, which uses the commitment up
     }
 
     // ============ Storage Mappings ============
@@ -173,23 +147,24 @@ abstract contract AgentCardStorage {
     mapping(address => RegistrationCommitment) public registrationCommitments;
 
     /**
-     * @notice Agent nonces for replay protection
-     * @dev Incremented on each agent update
-     *      Prevents replay attacks on update transactions
+     * @notice Number of changes of an agent's entry since its registration
+     * @dev Grows by one whenever updatedAt is set, so clients can also tell two changes in one block apart. The
+     *      registry never reads it. It has nothing to do with the replay of transactions, which the nonce of the
+     *      sending account rules out.
      */
     mapping(bytes32 => uint256) public agentNonce;
 
     /**
-     * @notice Daily registration count tracking
-     * @dev Rate limiting: max 24 registrations per address per day
-     *      Maps: address → count of registrations today
+     * @notice Commitments of an account on its last day with a commitment
+     * @dev Counts calls of commitRegistration, whether a registration follows or not; see
+     *      MAX_DAILY_REGISTRATIONS
      */
     mapping(address => uint256) internal dailyRegistrationCount;
 
     /**
-     * @notice Last registration day tracking
-     * @dev Used to reset daily registration count
-     *      Maps: address → day number (block.timestamp / 1 days)
+     * @notice The last day on which an account made a commitment
+     * @dev Maps: address → day number (block.timestamp / 1 days). dailyRegistrationCount starts again on
+     *      another day
      */
     mapping(address => uint256) internal lastRegistrationDay;
 
@@ -203,8 +178,7 @@ abstract contract AgentCardStorage {
     /**
      * @notice Operator approval tracking
      * @dev Maps: agent ID → operator address → approved
-     *      Enables ERC-721/1155 style operator pattern
-     *      Operators can manage agents on behalf of owners
+     *      See AgentCardRegistry.setApprovalForAgent for what an operator can do
      */
     mapping(bytes32 => mapping(address => bool)) public agentOperators;
 
@@ -222,7 +196,8 @@ abstract contract AgentCardStorage {
     mapping(address => uint256) public commitmentDeposits;
 
     /**
-     * @notice Agents that their owner has closed; they can never be activated again
+     * @notice Agents that their owner has closed
+     * @dev Final: nobody can activate such an agent or change its keys and data
      */
     mapping(bytes32 => bool) public agentClosed;
 
@@ -230,8 +205,7 @@ abstract contract AgentCardStorage {
 
     /**
      * @notice Minimum delay between commit and reveal
-     * @dev 1 minute - prevents instant reveal attacks
-     *      Gives observers time to see commitment before reveal
+     * @dev 1 minute. The commitment is in an earlier block than the registration that shows the DID and the keys
      */
     uint256 internal constant COMMIT_MIN_DELAY = 1 minutes;
 
@@ -260,14 +234,9 @@ abstract contract AgentCardStorage {
     uint256 internal constant MAX_KEYS_PER_AGENT = 10;
 
     /**
-     * @notice Maximum daily registrations per address
-     * @dev 24 registrations per day limit:
-     *      - Prevents mass Sybil attacks
-     *      - Allows legitimate multi-agent use cases
-     *      - Resets every 24 hours
-     *
-     * Updated from 5 to 24 for better test compatibility
-     * while still preventing abuse
+     * @notice Maximum commitments of an account per day
+     * @dev Commitments count, not registrations: one that expires or is withdrawn counts as well. The count
+     *      starts again at 00:00 UTC. The limit holds for one account, not for one person
      */
     uint256 internal constant MAX_DAILY_REGISTRATIONS = 24;
 
@@ -382,9 +351,9 @@ abstract contract AgentCardStorage {
     );
 
     /**
-     * @notice Emitted when KME public key is updated
+     * @notice Emitted when the KEM public key is updated
      * @param agentId Agent identifier
-     * @param keyHash Identifier of the new KME key; pass it to getKey and revokeKey
+     * @param keyHash Identifier of the new KEM key; pass it to getKey and revokeKey
      * @param timestamp Update timestamp
      */
     event KEMKeyUpdated(

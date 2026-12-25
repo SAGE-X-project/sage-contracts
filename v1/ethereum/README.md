@@ -44,10 +44,11 @@ The core contract that implements both SAGE-specific functionality and ERC-8004 
   delay; after a deactivation only the owner or an approved operator can activate the agent
 - **Deposit and Stake**: The ether sent with a commitment becomes the stake of the agent. The account that paid gets it
   back with `withdrawDeposit` before the registration, or with `closeAgent` from an inactive agent 30 days or more after
-  the registration. `closeAgent` ends the agent for good; a deactivation moves no ether and can be undone
+  the registration. `closeAgent` ends the agent for good; nobody can change or activate it afterwards. A deactivation
+  moves no ether and can be undone. An account that cannot receive ether loses its deposit and its stake
 - **Security Features**: Pausable, reentrancy protection, two-step ownership. A pause stops commitments,
-  registrations, activations, agent updates and key changes, but not deactivations, operator approvals and returns of
-  ether
+  registrations, activations, agent updates and new keys, but not `revokeKey`, deactivations, operator approvals and
+  returns of ether
 
 ### AgentCardVerifyHook
 
@@ -117,7 +118,7 @@ MAINNET_PRIVATE_KEY=your_mainnet_private_key_without_0x
 ETHEREUM_SEPOLIA_RPC_URL=https://eth-sepolia.g.alchemy.com/v2/YOUR-KEY
 KAIROS_RPC_URL=https://public-en-kairos.node.kaia.io
 
-# API Keys for Contract Verification
+# API key for contract verification: one key for all explorers of Etherscan
 ETHERSCAN_API_KEY=your_etherscan_api_key
 ```
 
@@ -137,13 +138,25 @@ All tests must pass.
 
 ## Deployment
 
+The registry cannot be changed after its deployment. `scripts/deploy-agentcard.js` therefore stops
+
+- if the RPC URL or the key of the deployer is not in the environment (the script never prints them), or if the deployer
+  has no balance
+- if the node answers with another chain ID than the one of the network in `hardhat.config.js`
+- if the sources have changes that are not committed, on a public network
+- before it deploys the registry, if the Ed25519 verifier refuses a valid signature or accepts an invalid one
+
+The account of the deployer owns the registry and the hook. Set `NEW_OWNER_ADDRESS` to offer both to another account,
+for example a multi-signature wallet. The new owner then has to call `acceptOwnership()` on both contracts; until then
+the deployer stays the owner. `transferOwnership(address)` does the same later.
+
 ### Deploy to Testnet
 
 #### Kaia Kairos (Recommended for Testing)
 
 ```bash
 # Check your balance first
-npm run check-balance
+npm run check-balance -- --network kairos
 
 # Deploy to Kairos
 npm run deploy:kaia:kairos
@@ -195,25 +208,32 @@ After successful deployment, you'll see:
 
 ```
 ================================================================================
--  Deployment Complete!
+ Deployment Complete!
 ================================================================================
 
  Summary:
    Network:              kaia-kairos
    Chain ID:             1001
+   Commit:               0123...
    AgentCardRegistry:    0x...
    AgentCardVerifyHook:  0x...
-   Total Gas Used:       ~8,050,000
+   Ed25519Verifier:      0x...
+   Total Gas Used:       ~8,100,000
 
--  Next Steps:
-   1. Verify contracts on block explorer
-   2. Run: npx hardhat run scripts/verify-agentcard.js --network kairos
-   3. Test agent registration
+ Owners:
+   AgentCardRegistry:    0x...
+   AgentCardVerifyHook:  0x...
+
+ Next: npx hardhat run scripts/verify-agentcard.js --network kairos
 ```
 
 Deployment information is saved in:
 - `deployments/{network}-agentcard-{timestamp}.json` - Timestamped deployment
 - `deployments/{network}-latest.json` - Latest deployment (for verification)
+
+Both files hold the addresses, the constructor arguments, the commit of the sources, the compiler settings and the owners.
+Git ignores them, so enter a public deployment in [`../docs/DEPLOYMENTS.md`](../docs/DEPLOYMENTS.md). A run without
+`--network` deploys to a simulated network that ends with the script and saves nothing.
 
 ## Deployed Contracts
 
@@ -258,6 +278,8 @@ contracts/ethereum/
 ├── scripts/                 # Deployment scripts
 │   ├── deploy-agentcard.js         -  Multi-chain deployment
 │   ├── verify-agentcard.js         -  Contract verification
+│   ├── lib/                        -  Networks, checks and records of these scripts
+│   ├── test-deployed-contract.js   -  Registers an agent on a local deployment
 │   ├── check-balance.js            -  Balance checker
 │   ├── flatten-contracts.sh        -  Contract flattening
 │   ├── generate-key-from-mnemonic.js -  Key generation
@@ -346,7 +368,7 @@ npm run node:status       # Check node status
 npm run console           # Open Hardhat console
 npm run console:kairos    # Console on Kairos network
 
-npm run check-balance     # Check deployer balance
+npm run check-balance     # Check deployer balance (add: -- --network <network>)
 npm run flatten           # Flatten contracts for verification
 ```
 
@@ -372,7 +394,9 @@ npm run clean:deep        # Clean + remove node_modules
 | Phase 5 | FullWorkflow.test.js | 10 | Integration workflows |
 | Key proofs | KeyProof.test.js, Ed25519Verifier.test.js | 59 | Proof of possession, X25519 keys without one, DID form, revocation, KEM rotation, verdicts of the Go core |
 | Access | RegistryAccess.test.js | 27 | Activation, settings, operators, records of key use, X25519 entries of several agents |
-| Stake | RegistryStake.test.js | 63 | Deposits, deactivation, closing, pause, balance after random sequences of calls |
+| Stake | RegistryStake.test.js | 65 | Deposits, deactivation, closing, pause, balance after random sequences of calls |
+| Entry | RegistryEntry.test.js | 25 | Record of changes, closed agents, limits of the delays, settings and their events |
+| Scripts | DeploymentScripts.test.js | 20 | Networks, environment, check of the verifier, records, source verification |
 | Phase 6 | Governance tests | 63 | Multi-sig, TEE keys, timelock, integration |
 
 **Phase 6 - Governance Tests:**
@@ -384,7 +408,7 @@ npm run clean:deep        # Clean + remove node_modules
 | TimelockController.test.js | 18 | Time-locked governance operations |
 | GovernanceIntegration.test.js | 10 | End-to-end governance workflows |
 
-**Total**: 373
+**Total**: 420
 
 ### Key Test Areas
 
@@ -406,17 +430,17 @@ Approximate gas costs, measured with Hardhat:
 |-----------|----------|-------------|
 | Deploy Hook | ~899,000 | AgentCardVerifyHook deployment |
 | Deploy Ed25519Verifier | ~2,052,000 | Ed25519Verifier deployment |
-| Deploy Registry | ~5,102,000 | AgentCardRegistry deployment |
+| Deploy Registry | ~5,148,000 | AgentCardRegistry deployment |
 | Commit Registration | ~144,000 | Phase 1 commitment, first of an account |
 | Withdraw Deposit | ~42,000 | Return the deposit and end the commitment |
 | Reveal Registration | ~836,000 | Phase 2 reveal (1 secp256k1 key); ~1,253,000 with 1 Ed25519 key |
-| Add Key | ~353,000 | Add a secp256k1 key; ~824,000 for an Ed25519 key |
-| Revoke Key | ~54,000 | Revoke a key |
-| Update Agent | ~53,000 | Update endpoint/capabilities |
-| Deactivate Agent | ~51,000 | Deactivate agent |
-| Close Agent | ~62,000 | End an inactive agent and return its stake |
+| Add Key | ~382,000 | Add a secp256k1 key; ~838,000 for an Ed25519 key |
+| Revoke Key | ~64,000 | Revoke a key |
+| Update Agent | ~55,000 | Update endpoint/capabilities |
+| Deactivate Agent | ~63,000 | Deactivate agent |
+| Close Agent | ~73,000 | End an inactive agent and return its stake |
 
-**Total deployment cost**: ~8,050,000 gas
+**Total deployment cost**: ~8,100,000 gas
 
 ## ERC-8004 Compliance
 
@@ -488,14 +512,17 @@ npm run check-balance
 cat hardhat.config.js | grep -A 10 "kairos:"
 
 # Check .env file
-cat .env | grep PRIVATE_KEY
+grep -c '^PRIVATE_KEY=.' .env   # 1 if the key is set; does not print it
 ```
 
 ### Verification Fails
 
 ```bash
 # Ensure correct API key
-cat .env | grep ETHERSCAN_API_KEY
+grep -c '^ETHERSCAN_API_KEY=.' .env   # 1 if the key is set; does not print it
+
+# Use the commit that the record of the deployment names
+grep -A 2 '"source"' deployments/kaia-kairos-latest.json
 
 # Wait 1-2 minutes after deployment
 # Block explorers need time to index the contract

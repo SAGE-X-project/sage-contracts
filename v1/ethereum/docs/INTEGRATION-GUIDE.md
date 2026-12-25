@@ -150,7 +150,7 @@ Or download from Etherscan after verification.
 AgentCardRegistry supports **multi-key registration** with three key types:
 - **ECDSA (secp256k1)**: Ethereum-compatible signatures
 - **Ed25519**: High-performance EdDSA signatures
-- **X25519**: Encryption and key exchange (KME public key for HPKE)
+- **X25519**: Encryption and key exchange (KEM public key for HPKE)
 
 ### Step 1: Generate Key Pairs
 
@@ -227,10 +227,17 @@ one commitment at a time, and a new one replaces the earlier one. The ether paid
 again with no ether, or with the difference if `registrationStake` was raised. Ether sent beyond that is not lost; it
 adds to the stake, which stays in the registry for 30 days or more. `commitmentDeposits(account)` returns the deposit.
 
-**What the commitment hides.** The commitment shows the account and a hash, not the DID or the keys. A DID that is made
-from the address of the account, which is the convention of chapter 06 section 1, can be guessed from the account that
-commits, and another account can register it first. If that matters, use an identifier that does not follow from the
+**The account that pays must be able to receive ether.** Deposit and stake go back only to the account that paid them, and
+no function takes another recipient. An account that cannot receive ether, for example a contract without a `receive`
+function, loses its deposit and its stake for good. Check this before the commitment.
+
+**What the commitment hides.** The commitment shows the account and a hash, not the DID or the keys. A DID that others
+can guess, such as one made from the address of the account (the convention of chapter 06 section 1), can be registered
+by another account first, before or after the commitment. If that matters, use an identifier that does not follow from the
 account. In both cases nobody may infer the owner from the identifier; `getAgentByDID(did).owner` names it.
+
+Use signing keys that were never published, neither in another registry nor in a DID document or a message. The registry
+lists a signing key only once.
 
 **When a registration did not happen.** What to do depends on whether the transaction with `registerAgentWithParams`
 was sent:
@@ -250,9 +257,10 @@ The deposit counts towards the new commitment in both cases.
 | `registrationStake` | The amount at the commitment. The reveal does not ask for more and returns nothing. A new commitment needs the new amount |
 | `activationDelay` | The value at the reveal, at most 7 days. `agentActivationTime(agentId)` is fixed from then on |
 
-To give up a commitment, also an expired one, withdraw the deposit. This returns all of it to the account that paid it,
-ends the commitment, and works while the registry is paused. Without a deposit the call reverts with "No deposit". An
-account that is a contract must accept ether for it:
+To give up a commitment, also an expired one, call `withdrawDeposit`. It ends the commitment, returns the whole deposit to
+the account that paid it, and works while the registry is paused. A commitment without a deposit, which is possible while
+`registrationStake` is 0, ends in the same way, and no ether moves. Without an open commitment the call reverts with "No
+deposit":
 
 ```javascript
 await (await agentCardRegistry.withdrawDeposit()).wait();
@@ -369,9 +377,9 @@ agent inactive, move no ether and can be repeated, and `activateAgent` undoes th
 
 **Close** to end an agent for good. Only the owner can call `closeAgent(agentId)`, not an operator, also while the
 registry is paused. The agent must be inactive, and 30 days must have passed since its registration. The call returns
-the stake, exactly what the registration of this agent paid, and cannot be undone: nobody can activate the agent again,
-and its DID and signing keys cannot be registered again. An agent that was registered without a stake can be closed as
-well.
+the stake, exactly what the registration of this agent paid, and cannot be undone: nobody can activate or change the
+agent again, and its DID and signing keys cannot be registered again. An agent that was registered without a stake can be
+closed as well.
 
 ```javascript
 async function retireAgent(agentCardRegistry, agentId, provider) {
@@ -388,13 +396,29 @@ async function retireAgent(agentCardRegistry, agentId, provider) {
 
 Deactivate before you close, also when the agent was never activated, because anyone can complete the first activation
 until then. `closeAgent` reverts with "Not agent owner", "Agent is active", "Agent already closed" or "Stake still
-locked". An owner that is a contract must accept ether; otherwise closing reverts and the agent stays inactive.
+locked". If the owner cannot receive ether, closing reverts with "Stake return failed", and the agent stays inactive.
 `agentClosed(agentId)` tells whether an agent is closed.
+
+After the closing, `activateAgent`, `addKey`, `revokeKey`, `updateKEMKey`, `updateAgent` and `updateAgentEndpoint` revert
+with "Agent already closed". Deactivation and the withdrawal of an operator approval still work; the entry of the agent
+stays as it was.
+
+### When an Agent Changed
+
+`getAgent(agentId).updatedAt` is the time of the last change, and `agentNonce(agentId)` counts the changes since the
+registration. Adding, revoking or replacing a key, updating the agent, activating, deactivating and closing are changes. A
+deactivation counts also when the agent is inactive already. Operator approvals do not count. A client that cached an
+agent reads the count to see whether the entry is still the same. The count is not part of any proof or signature.
+
+### Revoke a Key at Any Time
+
+`revokeKey(agentId, keyHash)` works also while the registry is paused, because a leaked key has to go at any time. The
+last key of an agent cannot be revoked: add another key first or, while the registry is paused, deactivate the agent.
 
 ### Operators
 
-`setApprovalForAgent(agentId, operator, true)` lets another account manage the agent. An operator can add and revoke
-keys, change the endpoint and the capabilities, and deactivate and activate the agent, also after the owner has
+`setApprovalForAgent(agentId, operator, true)` lets another account manage the agent. An operator can add, revoke and
+replace keys, change the endpoint and the capabilities, and deactivate and activate the agent, also after the owner has
 deactivated it. An operator can therefore replace all keys of the agent until the approval is withdrawn, and the change
 stays after the withdrawal. An operator cannot approve other operators, close the agent or receive ether.
 
@@ -431,7 +455,7 @@ async function registerAgent(agentCardRegistry, owner) {
   const keys = [
     ecdsaPublicKey,    // ECDSA (65 bytes uncompressed)
     ed25519PublicKey,  // Ed25519 (32 bytes)
-    x25519PublicKey,   // X25519 (32 bytes) - KME for HPKE
+    x25519PublicKey,   // X25519 (32 bytes) - KEM for HPKE
   ];
 
   const keyTypes = [0, 1, 2]; // ECDSA, Ed25519, X25519
@@ -1176,7 +1200,7 @@ This integration guide covers:
 **Next Steps**:
 1. Set up your development environment
 2. Generate multi-key pairs (ECDSA, Ed25519, X25519)
-3. Register a test agent on Sepolia with KME public key
+3. Register a test agent on Sepolia with KEM public key
 4. Wait for 1-hour activation time-lock
 5. Activate your agent and start accepting tasks
 6. Submit validation requests and monitor events
@@ -1189,7 +1213,7 @@ For detailed API documentation, see the NatSpec comments in the contract source 
 
 ### Major Updates
 - **Multi-Key Support**: Register agents with ECDSA, Ed25519, and X25519 keys
-- **KME Integration**: X25519 public key storage for HPKE encryption
+- **KEM Integration**: X25519 public key storage for HPKE encryption
 - **RegistrationParams Struct**: Simplified registration API
 - **Native ERC-8004**: Direct interface implementation, no adapter needed
 - **Time-Locked Activation**: 1-hour delay for community review
@@ -1207,6 +1231,6 @@ If migrating from V3, note these changes:
 ---
 
 **Document Version**: 2.0 (AgentCard Architecture)
-**Last Updated**: 2025-11-01
+**Last Updated**: 2026-12-25
 **Status**: Current
 **Solidity Version**: 0.8.20

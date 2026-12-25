@@ -36,6 +36,25 @@
   section 1, with at most 256 bytes. Only the owner of the hook can call
   `markKeyUsed`; the registry does not call it. The ABI of the hook does not
   change. Not deployed yet.
+- **Breaking (v1):** a closed agent is final: `addKey`, `revokeKey`,
+  `updateKEMKey`, `updateAgent` and `updateAgentEndpoint` refuse it with "Agent
+  already closed". `updatedAt` and `agentNonce` now change with every change of
+  an agent: keys, updates, activation, deactivation and closing. `revokeKey`
+  works while the registry is paused. `withdrawDeposit` also ends a commitment
+  without a deposit. The constructor and `setVerifyHook` accept only a contract
+  as the hook. Not deployed yet.
+- **v1:** `AgentCardRegistry` emits the new events `RegistrationStakeUpdated`,
+  `ActivationDelayUpdated` and `VerifyHookUpdated`, each with the old and the new
+  value.
+- **v1 scripts:** `deploy-agentcard.js` and `verify-agentcard.js` run with
+  Hardhat 3. They take the network from the connection and compare its chain ID,
+  need the RPC URL and the key in the environment, and do not print them. The
+  deployment tries the Ed25519 verifier before it deploys the registry, records
+  the commit, the compiler settings and the owners, and offers registry and hook
+  to `NEW_OWNER_ADDRESS`. Both build profiles of `hardhat.config.js` have the
+  same settings, so that a verification builds the deployed bytecode. A run on
+  the simulated network of Hardhat saves no record any more. `ETHERSCAN_API_KEY`
+  is the key for all explorers of Etherscan.
 - Added `v1/abi/Ed25519Verifier.json`, and vendored the Ed25519 part of Smooth
   CryptoLib at `d714e98` in `v1/ethereum/contracts/vendor/scl`.
 - Reorganised the repository by spec version. `v1/` (0.9.0-draft.1) holds the

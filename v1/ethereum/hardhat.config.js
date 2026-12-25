@@ -1,7 +1,7 @@
 import hardhatEthers from "@nomicfoundation/hardhat-ethers";
 import hardhatToolbox from "@nomicfoundation/hardhat-toolbox-mocha-ethers";
-import "@nomicfoundation/hardhat-verify";
 import dotenv from "dotenv";
+import { configVariable } from "hardhat/config";
 
 dotenv.config();
 
@@ -23,6 +23,9 @@ const parseGasPrice = (envKey, defaultGwei) => {
   const gweiValue = getEnvVariable(envKey, defaultGwei);
   return gweiValue ? parseInt(gweiValue) * 1000000000 : undefined;
 };
+
+// Gas limit of a transaction: estimated by the node unless GAS_LIMIT fixes it
+const gasLimit = () => (process.env.GAS_LIMIT ? parseInt(process.env.GAS_LIMIT) : "auto");
 
 // Parse integer settings
 const parseIntSetting = (envKey, defaultValue) => {
@@ -60,7 +63,7 @@ const networks = {
     chainId: 1001,
     accounts: process.env.PRIVATE_KEY ? [process.env.PRIVATE_KEY] : [],
     gasPrice: parseGasPrice("GAS_PRICE_GWEI", "250"),
-    gas: parseInt(getEnvVariable("GAS_LIMIT", "3000000")),
+    gas: gasLimit(),
     timeout: 60000,
     confirmations: 2
   },
@@ -74,7 +77,7 @@ const networks = {
       ? [process.env.MAINNET_PRIVATE_KEY]
       : (process.env.PRIVATE_KEY ? [process.env.PRIVATE_KEY] : []),
     gasPrice: parseGasPrice("GAS_PRICE_GWEI", "250"),
-    gas: parseInt(getEnvVariable("GAS_LIMIT", "3000000")),
+    gas: gasLimit(),
     timeout: 60000,
     confirmations: 2
   },
@@ -88,7 +91,7 @@ const networks = {
       ? [process.env.MAINNET_PRIVATE_KEY]
       : (process.env.PRIVATE_KEY ? [process.env.PRIVATE_KEY] : []),
     gasPrice: parseGasPrice("GAS_PRICE_GWEI", "250"),
-    gas: parseInt(getEnvVariable("GAS_LIMIT", "3000000")),
+    gas: gasLimit(),
     timeout: 60000,
     confirmations: 2
   },
@@ -271,7 +274,7 @@ const solidityConfig = {
   ]
 };
 
-const compilerProfiles = {
+const buildProfile = {
   compilers: [{ version: solidityConfig.version, settings: solidityConfig.settings }],
   // The vendored curve arithmetic has blocks that the IR pipeline cannot place on the stack.
   overrides: Object.fromEntries(
@@ -287,93 +290,42 @@ const compilerProfiles = {
   exclude: solidityConfig.exclude
 };
 
+// The verification builds with the profile "production". Hardhat derives that one without the settings above, and the
+// bytecode would not be the deployed one, so both profiles are given.
+const compilerProfiles = { profiles: { default: buildProfile, production: buildProfile } };
+
 // ============================================
 // ETHERSCAN/EXPLORER CONFIGURATION
 // ============================================
 
-// Hardhat v3 Etherscan configuration
-// For multi-network projects, use object format with network-specific keys
-const etherscanConfig = {
-  apiKey: {
-    // Ethereum networks - use same Etherscan API key
-    mainnet: getEnvVariable("ETHERSCAN_API_KEY", ""),
-    sepolia: getEnvVariable("ETHERSCAN_API_KEY", ""),
+// One key for all explorers of Etherscan, read when a verification needs it
+const verifyConfig = {
+  etherscan: { apiKey: configVariable("ETHERSCAN_API_KEY") },
+  sourcify: { enabled: process.env.SOURCIFY_ENABLED !== "false" }
+};
 
-    // Kaia networks
-    kairos: getEnvVariable("KAIROS_API_KEY", "unnecessary"),
-    kaia: getEnvVariable("KAIA_API_KEY", "unnecessary"),
-    cypress: getEnvVariable("KAIA_API_KEY", "unnecessary"),
-
-    // BSC networks
-    bsc: getEnvVariable("BSCSCAN_API_KEY", ""),
-    bscTestnet: getEnvVariable("BSCSCAN_API_KEY", ""),
-
-    // Base networks
-    base: getEnvVariable("BASESCAN_API_KEY", ""),
-    baseSepolia: getEnvVariable("BASESCAN_API_KEY", ""),
-
-    // Arbitrum networks
-    arbitrumOne: getEnvVariable("ARBISCAN_API_KEY", ""),
-    arbitrum: getEnvVariable("ARBISCAN_API_KEY", ""),
-    arbitrumSepolia: getEnvVariable("ARBISCAN_API_KEY", ""),
-
-    // Optimism networks
-    optimism: getEnvVariable("OPTIMISTIC_ETHERSCAN_API_KEY", ""),
-    optimisticEthereum: getEnvVariable("OPTIMISTIC_ETHERSCAN_API_KEY", ""),
-    optimismSepolia: getEnvVariable("OPTIMISTIC_ETHERSCAN_API_KEY", "")
-  },
-
-  // Custom chains for networks not natively supported
-  customChains: [
-    {
-      network: "kairos",
-      chainId: 1001,
-      urls: {
-        apiURL: "https://kairos-api.kaiascan.io/hardhat-verify",
-        browserURL: "https://kairos.kaiascan.io"
-      }
-    },
-    {
-      network: "kaia",
-      chainId: 8217,
-      urls: {
-        apiURL: "https://api.kaiascan.io/api",
-        browserURL: "https://kaiascan.io"
-      }
-    },
-    {
-      network: "cypress",
-      chainId: 8217,
-      urls: {
-        apiURL: "https://api.kaiascan.io/api",
-        browserURL: "https://kaiascan.io"
-      }
-    },
-    {
-      network: "baseSepolia",
-      chainId: 84532,
-      urls: {
-        apiURL: "https://api-sepolia.basescan.org/api",
-        browserURL: "https://sepolia.basescan.org"
-      }
-    },
-    {
-      network: "arbitrumSepolia",
-      chainId: 421614,
-      urls: {
-        apiURL: "https://api-sepolia.arbiscan.io/api",
-        browserURL: "https://sepolia.arbiscan.io"
-      }
-    },
-    {
-      network: "optimismSepolia",
-      chainId: 11155420,
-      urls: {
-        apiURL: "https://api-sepolia-optimistic.etherscan.io/api",
-        browserURL: "https://sepolia-optimistic.etherscan.io"
+// Hardhat knows the explorers of the other networks
+const chainDescriptors = {
+  1001: {
+    name: "Kaia Kairos",
+    blockExplorers: {
+      etherscan: {
+        name: "KaiaScan",
+        url: "https://kairos.kaiascan.io",
+        apiUrl: "https://kairos-api.kaiascan.io/hardhat-verify"
       }
     }
-  ]
+  },
+  8217: {
+    name: "Kaia",
+    blockExplorers: {
+      etherscan: {
+        name: "KaiaScan",
+        url: "https://kaiascan.io",
+        apiUrl: "https://api.kaiascan.io/api"
+      }
+    }
+  }
 };
 
 // ============================================
@@ -403,15 +355,9 @@ const config = {
 
   networks: networks,
 
-  // Etherscan verification configuration (Hardhat v3)
-  etherscan: etherscanConfig,
-
-  // Sourcify verification support
-  sourcify: {
-    enabled: process.env.SOURCIFY_ENABLED !== "false",
-    apiUrl: "https://sourcify.dev/server",
-    browserUrl: "https://sourcify.dev"
-  },
+  // Source verification on block explorers
+  verify: verifyConfig,
+  chainDescriptors,
 
   // Gas reporting
   gasReporter: gasReporterConfig,
@@ -457,8 +403,7 @@ const activeNetwork = process.env.HARDHAT_NETWORK || "hardhat";
 if (activeNetwork !== "hardhat") {
   console.log(`\n Active Network: ${activeNetwork}`);
   if (networks[activeNetwork]) {
-    console.log(`   Chain ID: ${networks[activeNetwork].chainId}`);
-    console.log(`   RPC URL: ${networks[activeNetwork].url}\n`);
+    console.log(`   Chain ID: ${networks[activeNetwork].chainId}\n`);
   }
 }
 

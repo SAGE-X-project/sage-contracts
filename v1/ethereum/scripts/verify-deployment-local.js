@@ -1,23 +1,24 @@
-import hre from "hardhat";
 import { network } from "hardhat";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
+import { identifyNetwork } from "./lib/networks.js";
+import { describeError } from "./lib/secrets.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const { ethers } = await network.connect();
+const connection = await network.create();
+const { ethers } = connection;
 
 /**
  * Local Deployment Verification Script
  *
- * Verifies that contracts are deployed correctly on local networks (localhost/hardhat)
+ * Verifies that contracts are deployed correctly on a local node
  * This is a quick sanity check, not a block explorer verification
  *
  * Usage:
  *   npx hardhat run scripts/verify-deployment-local.js --network localhost
- *   npx hardhat run scripts/verify-deployment-local.js --network hardhat
  */
 
 async function main() {
@@ -27,7 +28,7 @@ async function main() {
   console.log("For block explorer verification, use scripts/verify-agentcard.js\n");
 
   // Load deployment info from latest file
-  const networkName = hre.network.name || "localhost";
+  const { id: networkName } = await identifyNetwork(connection);
   const deploymentPath = path.join(__dirname, "../deployments");
   const latestFileName = `${networkName}-latest.json`;
   const latestFilePath = path.join(deploymentPath, latestFileName);
@@ -79,10 +80,10 @@ async function main() {
   }
 
   // Check network
-  const network = await ethers.provider.getNetwork();
+  const { chainId } = await ethers.provider.getNetwork();
   console.log(" Network Information:");
-  console.log("   Chain ID:", network.chainId.toString());
-  console.log("   Network Name:", hre.network.name, "\n");
+  console.log("   Chain ID:", chainId.toString());
+  console.log("   Network Name:", networkName, "\n");
 
   // Get deployer balance
   const deployer = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266";
@@ -97,7 +98,6 @@ async function main() {
 main()
   .then(() => process.exit(0))
   .catch((error) => {
-    console.error("\n Verification failed:");
-    console.error(error);
+    console.error(`\n Verification failed: ${describeError(error)}`);
     process.exit(1);
   });

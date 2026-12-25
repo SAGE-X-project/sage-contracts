@@ -1161,13 +1161,13 @@ describe("AgentCardRegistry", function () {
   });
 
   // ========================================================================
-  // V3.6: KME Key Management (15 tests)
+  // V3.6: KEM Key Management (15 tests)
   // ========================================================================
 
-  describe("V3.6: KME Key Management", function () {
-    // ========== 3.6.1: KME Key Registration ==========
+  describe("V3.6: KEM Key Management", function () {
+    // ========== 3.6.1: KEM Key Registration ==========
 
-    describe("3.6.1: KME Key Registration", function () {
+    describe("3.6.1: KEM Key Registration", function () {
       it("R3.6.1: Should store X25519 key in kemPublicKey field during registration", async function () {
         const salt = ethers.randomBytes(32);
         const x25519Key = ethers.randomBytes(32);
@@ -1181,7 +1181,7 @@ describe("AgentCardRegistry", function () {
 
         const params = createRegistrationParams(
           validDID1,
-          "Agent with KME",
+          "Agent with KEM",
           keys,
           keyTypes,
           signatures,
@@ -1224,7 +1224,7 @@ describe("AgentCardRegistry", function () {
 
         const params = createRegistrationParams(
           validDID1,
-          "Agent without KME",
+          "Agent without KEM",
           keys,
           keyTypes,
           signatures,
@@ -1320,7 +1320,7 @@ describe("AgentCardRegistry", function () {
 
         const params = createRegistrationParams(
           validDID1,
-          "Agent with KME event test",
+          "Agent with KEM event test",
           keys,
           keyTypes,
           signatures,
@@ -1380,10 +1380,10 @@ describe("AgentCardRegistry", function () {
       });
     });
 
-    // ========== 3.6.3: KME Key Retrieval ==========
+    // ========== 3.6.3: KEM Key Retrieval ==========
 
-    describe("3.6.3: KME Key Retrieval", function () {
-      let agentIdWithKME, agentIdWithoutKME;
+    describe("3.6.3: KEM Key Retrieval", function () {
+      let agentIdWithKEM, agentIdWithoutKEM;
       let x25519TestKey;
 
       beforeEach(async function () {
@@ -1398,7 +1398,7 @@ describe("AgentCardRegistry", function () {
         await commitAndAdvanceTime(user1, validDID1, keys1, salt1);
         const params1 = createRegistrationParams(
           validDID1,
-          "Agent WITH KME",
+          "Agent WITH KEM",
           keys1,
           keyTypes1,
           signatures1,
@@ -1411,11 +1411,11 @@ describe("AgentCardRegistry", function () {
         const event1 = receipt1.logs.find(
           (log) => log.fragment && log.fragment.name === "AgentRegistered"
         );
-        agentIdWithKME = event1.args.agentId;
+        agentIdWithKEM = event1.args.agentId;
 
         await ethers.provider.send("evm_increaseTime", [ACTIVATION_DELAY + 1]);
         await ethers.provider.send("evm_mine");
-        await registry.activateAgent(agentIdWithKME);
+        await registry.activateAgent(agentIdWithKEM);
 
         // Register agent WITHOUT X25519 key
         const salt2 = ethers.randomBytes(32);
@@ -1426,7 +1426,7 @@ describe("AgentCardRegistry", function () {
         await commitAndAdvanceTime(user2, validDID2, keys2, salt2);
         const params2 = createRegistrationParams(
           validDID2,
-          "Agent WITHOUT KME",
+          "Agent WITHOUT KEM",
           keys2,
           keyTypes2,
           signatures2,
@@ -1439,25 +1439,25 @@ describe("AgentCardRegistry", function () {
         const event2 = receipt2.logs.find(
           (log) => log.fragment && log.fragment.name === "AgentRegistered"
         );
-        agentIdWithoutKME = event2.args.agentId;
+        agentIdWithoutKEM = event2.args.agentId;
 
         await ethers.provider.send("evm_increaseTime", [ACTIVATION_DELAY + 1]);
         await ethers.provider.send("evm_mine");
-        await registry.activateAgent(agentIdWithoutKME);
+        await registry.activateAgent(agentIdWithoutKEM);
       });
 
       it("R3.6.9: Should retrieve kemPublicKey via getKEMKey()", async function () {
-        const KEMKey = await registry.getKEMKey(agentIdWithKME);
+        const KEMKey = await registry.getKEMKey(agentIdWithKEM);
         expect(KEMKey).to.equal(ethers.hexlify(x25519TestKey));
       });
 
       it("R3.6.10: Should return empty bytes for agent without X25519 key", async function () {
-        const KEMKey = await registry.getKEMKey(agentIdWithoutKME);
+        const KEMKey = await registry.getKEMKey(agentIdWithoutKEM);
         expect(KEMKey).to.equal("0x");
       });
 
       it("R3.6.11: Should return kemPublicKey in getAgent() response", async function () {
-        const agent = await registry.getAgent(agentIdWithKME);
+        const agent = await registry.getAgent(agentIdWithKEM);
         expect(agent.kemPublicKey).to.equal(ethers.hexlify(x25519TestKey));
       });
 
@@ -1469,9 +1469,9 @@ describe("AgentCardRegistry", function () {
       });
     });
 
-    // ========== 3.6.4: KME Key Updates ==========
+    // ========== 3.6.4: KEM Key Updates ==========
 
-    describe("3.6.4: KME Key Updates", function () {
+    describe("3.6.4: KEM Key Updates", function () {
       let agentId;
       let originalX25519Key;
 
@@ -1487,7 +1487,7 @@ describe("AgentCardRegistry", function () {
         await commitAndAdvanceTime(user1, validDID1, keys, salt);
         const params = createRegistrationParams(
           validDID1,
-          "Agent for KME update",
+          "Agent for KEM update",
           keys,
           keyTypes,
           signatures,
@@ -1536,7 +1536,7 @@ describe("AgentCardRegistry", function () {
           );
       });
 
-      it("R3.6.15: Should prevent unauthorized KME key updates", async function () {
+      it("R3.6.15: Should prevent unauthorized KEM key updates", async function () {
         const newX25519Key = ethers.randomBytes(32);
         const newSig = NO_PROOF;
 

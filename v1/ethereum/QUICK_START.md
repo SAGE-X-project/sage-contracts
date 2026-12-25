@@ -6,7 +6,7 @@
 
 ```bash
 # 1. 의존성 설치
-cd contracts/ethereum
+cd v1/ethereum
 npm install
 
 # 2. 로컬 노드 실행 (새 터미널)
@@ -75,10 +75,11 @@ npm run deploy:all
     Address: 0x0165878A594ca255338adfa4d48449f69242Eb8F
     Gas: 2052334
     Block: 7
+    Accepts a valid signature and refuses an invalid one
 
  [8/8] Deploying AgentCardRegistry...
     Address: 0xa513E6E4b8f2a923D98304ec87F64353C4D5C853
-    Gas: 5101827
+    Gas: 5147626
     Block: 8
 
 ================================================================================
@@ -99,7 +100,7 @@ npm run deploy:all
    AgentCardVerifyHook:         0x5FC8d32690cc91D4c39d9d3abcBD16989F875707
    Ed25519Verifier:             0x0165878A594ca255338adfa4d48449f69242Eb8F
 
- Total Gas Used:                16702454
+ Total Gas Used:                16748253
 
  Deployment Files:
    Timestamped: deployments/localhost-complete-1234567890.json
@@ -114,7 +115,7 @@ npm run deploy:all
 ### 3. 배포된 컨트랙트 주소 확인
 
 ```bash
-cat contracts/ethereum/deployments/localhost-complete-latest.json
+cat deployments/localhost-complete-latest.json
 ```
 
 ## 주요 명령어
@@ -176,120 +177,111 @@ npm run coverage
 
 ## 배포된 컨트랙트 사용 예제
 
+아래 예제는 `npm run deploy:all`로 배포한 뒤 실행한다. 각각 `scripts/my-example.js`처럼 파일로 저장하고 다음 명령으로 실행한다.
+
+```bash
+npx hardhat run scripts/my-example.js --network localhost
+```
+
 ### ERC8004IdentityRegistry - Agent 등록
 
 ```javascript
-const { ethers } = require("hardhat");
+import fs from "node:fs";
+import { network } from "hardhat";
 
-async function registerAgent() {
-  // 배포 정보 로드
-  const deployment = require('./deployments/localhost-complete-latest.json');
+const { ethers } = await network.create();
+const { contracts } = JSON.parse(fs.readFileSync("deployments/localhost-complete-latest.json"));
+const identity = await ethers.getContractAt("ERC8004IdentityRegistry", contracts.ERC8004IdentityRegistry.address);
 
-  // 컨트랙트 인스턴스 가져오기
-  const IdentityRegistry = await ethers.getContractAt(
-    'ERC8004IdentityRegistry',
-    deployment.contracts.ERC8004IdentityRegistry.address
-  );
+// Agent 등록: 트랜잭션을 보낸 계정이 agent의 주소가 된다. 계정 하나는 agent 하나만 등록할 수 있다
+const agentId = `did:sage:ethereum:test-${Date.now()}`;
+await (await identity.registerAgent(agentId, "https://agent.example.com")).wait();
+console.log("Agent registered:", agentId);
 
-  // Agent 등록
-  const agentDID = "did:sage:ethereum:0x1234...";
-  const publicKey = "0x04abcd..."; // 65 bytes uncompressed public key
-  const metadata = "ipfs://Qm...";
-
-  const tx = await IdentityRegistry.registerAgent(
-    agentDID,
-    publicKey,
-    metadata
-  );
-
-  await tx.wait();
-  console.log("Agent registered:", agentDID);
-
-  // Agent 조회
-  const agent = await IdentityRegistry.getAgent(agentDID);
-  console.log("Agent info:", agent);
-}
-
-registerAgent().catch(console.error);
+// Agent 조회
+const agent = await identity.resolveAgent(agentId);
+console.log("Address:", agent.agentAddress);
+console.log("Endpoint:", agent.endpoint);
+console.log("Active:", agent.isActive);
 ```
 
 ### ERC8004ValidationRegistry - 검증 요청
 
 ```javascript
-async function createValidationRequest() {
-  const deployment = require('./deployments/localhost-complete-latest.json');
+import fs from "node:fs";
+import { network } from "hardhat";
 
-  const ValidationRegistry = await ethers.getContractAt(
-    'ERC8004ValidationRegistry',
-    deployment.contracts.ERC8004ValidationRegistry.address
-  );
+const { ethers } = await network.create();
+const { contracts } = JSON.parse(fs.readFileSync("deployments/localhost-complete-latest.json"));
+const validation = await ethers.getContractAt("ERC8004ValidationRegistry", contracts.ERC8004ValidationRegistry.address);
+const [, serverAgent] = await ethers.getSigners();
 
-  // 검증 요청 생성
-  const agentDID = "did:sage:ethereum:0x1234...";
-  const validationType = 1; // Identity validation
-  const payload = ethers.keccak256(ethers.toUtf8Bytes("validate this"));
+// 검증 요청: 1 = STAKE, 2 = TEE, 3 = HYBRID
+const { timestamp } = await ethers.provider.getBlock("latest");
+const request = [
+  ethers.id("task-1"),        // 작업 ID
+  serverAgent.address,        // 검증받을 agent
+  ethers.id("task output"),   // 결과물의 해시
+  1,
+  timestamp + 24 * 3600,      // 마감 시각
+];
+const value = await validation.minStake(); // 요청자가 맡기는 금액
+const receipt = await (await validation.requestValidation(...request, { value })).wait();
 
-  const tx = await ValidationRegistry.createValidationRequest(
-    agentDID,
-    validationType,
-    payload,
-    { value: ethers.parseEther("0.1") } // 보상 풀
-  );
-
-  const receipt = await tx.wait();
-  const requestId = receipt.logs[0].topics[1]; // RequestCreated event
-
-  console.log("Validation request created:", requestId);
-}
+// 요청 ID는 이벤트에서 읽는다
+const { requestId } = receipt.logs[0].args;
+console.log("Validation request created:", requestId);
+console.log("Requester:", (await validation.getValidationRequest(requestId)).requester);
 ```
 
 ### AgentCardRegistry - Commit-Reveal 등록
 
 ```javascript
-async function registerWithCommitReveal() {
-  const deployment = require('./deployments/localhost-complete-latest.json');
+import fs from "node:fs";
+import { network } from "hardhat";
 
-  const AgentCardRegistry = await ethers.getContractAt(
-    'AgentCardRegistry',
-    deployment.contracts.AgentCardRegistry.address
-  );
+const { ethers } = await network.create();
+const { contracts } = JSON.parse(fs.readFileSync("deployments/localhost-complete-latest.json"));
+const registry = await ethers.getContractAt("AgentCardRegistry", contracts.AgentCardRegistry.address);
+const [owner] = await ethers.getSigners();
+const { chainId } = await ethers.provider.getNetwork();
 
-  const agentDID = "did:sage:ethereum:0x1234...";
-  const metadataHash = ethers.keccak256(ethers.toUtf8Bytes("metadata"));
-  const keyTypes = ["ECDSA", "Ed25519"];
-  const publicKeys = [
-    "0x04abcd...", // ECDSA public key
-    "0x1234..."   // Ed25519 public key
-  ];
-  const secret = ethers.randomBytes(32);
+const did = `did:sage:ethereum:${ethers.hexlify(ethers.randomBytes(20))}`;
+const agentKey = ethers.Wallet.createRandom().signingKey; // agent의 서명 키. 다른 곳에 공개한 적이 없어야 한다
+const keys = [agentKey.publicKey];                        // secp256k1 공개키 65바이트
+const salt = ethers.hexlify(ethers.randomBytes(32));
 
-  // Step 1: Commit
-  const commitment = ethers.keccak256(
-    ethers.AbiCoder.defaultAbiCoder().encode(
-      ["string", "bytes32", "string[]", "bytes[]", "bytes32"],
-      [agentDID, metadataHash, keyTypes, publicKeys, secret]
-    )
-  );
+// Step 1: Commit. 함께 보낸 ETH는 등록할 때 stake가 된다
+const commitment = ethers.keccak256(
+  ethers.AbiCoder.defaultAbiCoder().encode(
+    ["string", "bytes[]", "address", "bytes32", "uint256"],
+    [did, keys, owner.address, salt, chainId]
+  )
+);
+await (await registry.commitRegistration(commitment, { value: await registry.registrationStake() })).wait();
+console.log("Committed. Waiting 61 seconds...");
+await new Promise((resolve) => setTimeout(resolve, 61_000)); // 1분 뒤부터 1시간 안에 등록한다
 
-  const commitTx = await AgentCardRegistry.commitAgentRegistration(commitment);
-  await commitTx.wait();
-  console.log("Committed");
-
-  // Wait for block confirmation
-  await new Promise(resolve => setTimeout(resolve, 2000));
-
-  // Step 2: Reveal
-  const revealTx = await AgentCardRegistry.revealAgentRegistration(
-    agentDID,
-    metadataHash,
-    keyTypes,
-    publicKeys,
-    secret
-  );
-  await revealTx.wait();
-  console.log("Agent registered:", agentDID);
-}
+// Step 2: Reveal. 키마다 그 키로 서명한 증명을 낸다
+const digest = ethers.sha256(ethers.toUtf8Bytes(`SAGE-PoP:${did}:${keys[0].slice(2)}`));
+const { r, s, yParity } = agentKey.sign(digest);
+await (await registry.registerAgentWithParams({
+  did,
+  name: "My Agent",
+  description: "Quick start example",
+  endpoint: "https://agent.example.com",
+  capabilities: "{}",
+  keys,
+  keyTypes: [0], // 0 = ECDSA, 1 = Ed25519, 2 = X25519
+  signatures: [ethers.concat([r, s, ethers.toBeHex(yParity, 1)])],
+  salt,
+})).wait();
+console.log("Agent registered:", did);
+console.log("Agent ID:", await registry.didToAgentId(did));
 ```
+
+등록한 에이전트는 1시간이 지난 뒤 `activateAgent(agentId)`로 활성화한다. 키 여러 개로 등록하는 방법과 등록에 실패했을 때
+할 일은 [통합 가이드](docs/INTEGRATION-GUIDE.md)에 있다.
 
 ## Hardhat Console 사용
 
@@ -300,28 +292,19 @@ npx hardhat console --network localhost
 Console에서:
 
 ```javascript
-// 배포 정보 로드
-const deployment = require('./deployments/localhost-complete-latest.json');
+// 네트워크에 연결하고 배포 정보 로드
+const { ethers } = await network.create()
+const { contracts } = JSON.parse(fs.readFileSync("deployments/localhost-complete-latest.json"))
 
 // 컨트랙트 가져오기
-const IdentityRegistry = await ethers.getContractAt(
-  'ERC8004IdentityRegistry',
-  deployment.contracts.ERC8004IdentityRegistry.address
-);
-
-// 상호작용
-const agentDID = "did:sage:ethereum:test-123";
-const tx = await IdentityRegistry.registerAgent(
-  agentDID,
-  "0x04" + "ab".repeat(64),
-  "metadata"
-);
-await tx.wait();
+const registry = await ethers.getContractAt("AgentCardRegistry", contracts.AgentCardRegistry.address)
 
 // 조회
-const agent = await IdentityRegistry.getAgent(agentDID);
-console.log(agent);
+await registry.registrationStake()
+await registry.getAgentsByOwner((await ethers.getSigners())[0].address)
 ```
+
+에이전트를 조회하는 명령은 [조회 명령어 모음](docs/QUERY_COMMANDS.md)에 있다.
 
 ## 트러블슈팅
 

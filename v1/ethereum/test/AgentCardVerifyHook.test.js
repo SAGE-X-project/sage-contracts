@@ -329,18 +329,21 @@ describe("AgentCardVerifyHook", function () {
          * Priority: P1 High
          */
         it("H2.2.6: Should allow whitelisted addresses to bypass rate limit", async function () {
-            // GIVEN: user1 is whitelisted
+            // GIVEN: user1 and user2 have 24 recorded registrations today, and user1 is whitelisted
             await hook.connect(owner).addToWhitelist(user1.address);
-            const keys = [validKey1];
-
-            // WHEN: Register more than 24 times
-            for (let i = 0; i < 30; i++) {
-                const did = `did:sage:ethereum:${i.toString().padStart(42, '0')}`;
-                await hook.beforeRegister(did, user1.address, keys);
+            for (const user of [user1, user2]) {
+                for (let i = 0; i < 24; i++) {
+                    await hook.connect(owner).markKeyUsed(keccak256(ethers.randomBytes(65)), user.address);
+                }
             }
+            const did = "did:sage:ethereum:0x1234567890123456789012345678901234567890";
+            const check = (user) => hook.beforeRegister(did, user.address, [validKey1]);
 
-            // THEN: All should succeed (no rate limit)
-            // This test passes if no error is thrown
+            // THEN: The limit holds for user2 only, and for user1 again without the whitelist
+            await check(user1);
+            await expect(check(user2)).to.be.revertedWith("Rate limit exceeded");
+            await hook.connect(owner).removeFromWhitelist(user1.address);
+            await expect(check(user1)).to.be.revertedWith("Rate limit exceeded");
         });
     });
 

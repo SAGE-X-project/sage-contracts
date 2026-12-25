@@ -64,19 +64,30 @@ one, so register there with a new DID and new keys.
   `registrationStake` applies to later commitments only: a commitment made
   before stays valid with its deposit. `withdrawDeposit()` ends the commitment
   and returns the deposit to the account; it emits `CommitmentRecorded` with a
-  zero hash.
+  zero hash. It also ends a commitment without a deposit, and reverts when there
+  is neither. Ether goes back only to the account that paid it, so an account
+  that cannot receive ether loses its deposit and its stake for good.
 - **Deactivation.** `deactivateAgentByHash` and `deactivateAgent` only set the
   agent inactive. They move no ether, can be repeated by the owner and the
   operators, and `activateAgent` undoes them.
 - **Closing.** `closeAgent(agentId)` ends an inactive agent for good and returns
   its stake, which is exactly what its registration paid, to the owner. Only the
   owner can call it, 30 days or more after the registration. An agent without a
-  stake can be closed as well. Nobody can activate a closed agent, and its DID
-  and its signing keys cannot be registered again. `agentClosed(agentId)` returns
-  whether an agent is closed, and `AgentClosed` reports it.
+  stake can be closed as well. The entry of a closed agent does not change any
+  more: `activateAgent`, `addKey`, `revokeKey`, `updateKEMKey`, `updateAgent` and
+  `updateAgentEndpoint` refuse it with "Agent already closed". Its DID and its
+  signing keys cannot be registered again. `agentClosed(agentId)` returns whether
+  an agent is closed, and `AgentClosed` reports it.
+- **Changes of an agent.** `updatedAt` is the time of the last change of an
+  agent, and `agentNonce(agentId)` counts its changes since the registration: a
+  key added, revoked or replaced, an update, an activation, a deactivation, also
+  a repeated one, and the closing. Operator approvals do not count.
 - **Pause.** While the registry is paused, commitments, registrations,
-  activations, agent updates and key changes, `revokeKey` included, stop.
-  Deactivations, operator approvals, `closeAgent` and `withdrawDeposit` go on.
+  activations, agent updates, `addKey` and `updateKEMKey` stop. `revokeKey`,
+  deactivations, operator approvals, `closeAgent` and `withdrawDeposit` go on.
+- **Settings.** `setRegistrationStake`, `setActivationDelay` and `setVerifyHook`
+  report the old and the new value with `RegistrationStakeUpdated`,
+  `ActivationDelayUpdated` and `VerifyHookUpdated`. The hook must be a contract.
 - **Key identifiers.** The identifier of a key, `keyHash`, is
   `keccak256(keyData)` for secp256k1 and Ed25519, and
   `keccak256(abi.encode(agentId, keccak256(keyData)))` for X25519. A signing
@@ -89,22 +100,26 @@ one, so register there with a new DID and new keys.
   The registry itself keeps the used keys and the daily limit of commitments.
 - **Constructor and order.** Deploy `AgentCardVerifyHook()` and
   `Ed25519Verifier()`, then `AgentCardRegistry(hook, ed25519Verifier)`. The
-  verifier address is immutable.
+  verifier address is immutable. `ethereum/scripts/deploy-agentcard.js` follows
+  this order and tries a valid and an invalid signature on the verifier before
+  it deploys the registry. The deployer owns the registry and the hook. With
+  `NEW_OWNER_ADDRESS` the script offers both to another address, which has to
+  call `acceptOwnership()` on each of them.
 
 Measured with Hardhat (solc 0.8.20, shanghai, 200 optimizer runs):
 
 | Item | Value | Limit |
 |---|---|---|
-| `AgentCardRegistry` / `AgentCardVerifyHook` runtime size | 22,756 / 3,776 bytes | 24,576 (EIP-170) |
+| `AgentCardRegistry` / `AgentCardVerifyHook` runtime size | 22,954 / 3,776 bytes | 24,576 (EIP-170) |
 | `Ed25519Verifier` runtime size | 9,247 bytes | 24,576 (EIP-170) |
-| Deployment, registry / verifier / hook | about 5.10M / 2.05M / 0.90M gas | 16,777,216 (EIP-7825) |
+| Deployment, registry / verifier / hook | about 5.15M / 2.05M / 0.90M gas | 16,777,216 (EIP-7825) |
 | `commitRegistration`, first of an account / `withdrawDeposit` | about 144,000 / 42,000 gas | same |
-| Registration with 1 secp256k1 key, DID of 60 / 256 bytes | about 0.84M / 1.07M gas | same |
+| Registration with 1 secp256k1 key, DID of 60 / 256 bytes | about 0.84M / 1.05M gas | same |
 | Registration with 1 Ed25519 key | about 1.25M gas | same |
 | Registration with 10 Ed25519 keys (the maximum) | about 8.35M gas | same |
-| `addKey`, secp256k1 / Ed25519 | about 0.35M / 0.82M gas | same |
+| `addKey`, secp256k1 / Ed25519 | about 0.38M / 0.84M gas | same |
 | `updateKEMKey` that replaces a key | about 0.22M gas | same |
-| `activateAgent` / first `deactivateAgentByHash` / `closeAgent` | about 59,000 / 51,000 / 62,000 gas | same |
+| `activateAgent` / first `deactivateAgentByHash` / `closeAgent` | about 70,000 / 63,000 / 73,000 gas | same |
 
 **Keys that the contract refuses and the Go core accepts.** `Ed25519Verifier`
 gives the same verdict as the Go core except for 20 public keys, which it

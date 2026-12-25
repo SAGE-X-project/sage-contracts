@@ -30,62 +30,50 @@ This directory stores deployment information for AgentCard contracts across mult
 
 ## File Naming Convention
 
-```
-{network}-{contract}-{timestamp}.json
-```
-
-**Examples:**
-- `ethereum-mainnet-AgentCardRegistry-1729123456789.json`
-- `kaia-kairos-AgentCardRegistry-1729123456789.json`
-- `bsc-mainnet-AgentCardRegistry-1729123456789.json`
-
-## Latest Deployment Files
-
-Each network maintains a symlink or copy to the latest deployment:
+`scripts/deploy-agentcard.js` writes the same record to two files:
 
 ```
+{network}-agentcard-{timestamp}.json
 {network}-latest.json
 ```
 
 **Examples:**
-- `ethereum-mainnet-latest.json`
+- `ethereum-mainnet-agentcard-1729123456789.json`
 - `kaia-kairos-latest.json`
+
+Git ignores these files. Enter a public deployment in `v1/docs/DEPLOYMENTS.md` as well.
 
 ## Deployment File Structure
 
 ```json
 {
   "network": "ethereum-mainnet",
-  "chainId": 1,
+  "chainId": "1",
   "timestamp": 1729123456789,
+  "deployedAt": "2024-10-17T00:04:16.789Z",
+  "source": { "commit": "<git commit of the sources>", "modified": false },
+  "compiler": { "version": "0.8.20", "evmVersion": "shanghai", "optimizerRuns": 200, "viaIR": false },
   "contracts": {
     "AgentCardRegistry": {
       "address": "0x...",
       "deployer": "0x...",
       "blockNumber": 12345680,
       "transactionHash": "0x...",
+      "gasUsed": "5147626",
       "constructorArgs": ["<AgentCardVerifyHook>", "<Ed25519Verifier>"],
-      "verified": true
+      "verified": false
     },
-    "AgentCardVerifyHook": {
-      "address": "0x...",
-      "deployer": "0x...",
-      "blockNumber": 12345678,
-      "transactionHash": "0x...",
-      "constructorArgs": [],
-      "verified": true
-    },
-    "Ed25519Verifier": {
-      "address": "0x...",
-      "deployer": "0x...",
-      "blockNumber": 12345679,
-      "transactionHash": "0x...",
-      "constructorArgs": [],
-      "verified": true
-    }
+    "AgentCardVerifyHook": { "constructorArgs": [], "...": "as above" },
+    "Ed25519Verifier": { "constructorArgs": [], "...": "as above" }
+  },
+  "owners": {
+    "AgentCardRegistry": { "owner": "0x...", "pendingOwner": "0x..." },
+    "AgentCardVerifyHook": { "owner": "0x...", "pendingOwner": "0x..." }
   }
 }
 ```
+
+`scripts/verify-agentcard.js` sets `verified`, or `verificationError` with the reason.
 
 ## Network Configuration
 
@@ -166,7 +154,7 @@ npm run deploy:ethereum:sepolia
 
 # Kaia
 npm run deploy:kaia:mainnet
-npm run deploy:kaia:testnet
+npm run deploy:kaia:kairos
 
 # BSC
 npm run deploy:bsc:mainnet
@@ -174,15 +162,15 @@ npm run deploy:bsc:testnet
 
 # Base
 npm run deploy:base:mainnet
-npm run deploy:base:testnet
+npm run deploy:base:sepolia
 
 # Arbitrum
 npm run deploy:arbitrum:mainnet
-npm run deploy:arbitrum:testnet
+npm run deploy:arbitrum:sepolia
 
 # Optimism
 npm run deploy:optimism:mainnet
-npm run deploy:optimism:testnet
+npm run deploy:optimism:sepolia
 ```
 
 ## Environment Variables
@@ -194,39 +182,30 @@ Set the following in `.env` file:
 PRIVATE_KEY=your_private_key_for_testnets
 MAINNET_PRIVATE_KEY=your_private_key_for_mainnets
 
-# Ethereum
+# RPC URL of each network that you use
 ETHEREUM_MAINNET_RPC_URL=
 ETHEREUM_SEPOLIA_RPC_URL=
-ETHERSCAN_API_KEY=
-
-# Kaia
-KAIA_MAINNET_RPC_URL=
-KAIA_TESTNET_RPC_URL=
-
-# BSC
+KAIA_RPC_URL=
+KAIROS_RPC_URL=
 BSC_MAINNET_RPC_URL=
 BSC_TESTNET_RPC_URL=
-BSCSCAN_API_KEY=
-
-# Base
 BASE_MAINNET_RPC_URL=
 BASE_TESTNET_RPC_URL=
-BASESCAN_API_KEY=
-
-# Arbitrum
 ARBITRUM_MAINNET_RPC_URL=
 ARBITRUM_TESTNET_RPC_URL=
-ARBISCAN_API_KEY=
-
-# Optimism
 OPTIMISM_MAINNET_RPC_URL=
 OPTIMISM_TESTNET_RPC_URL=
-OPTIMISTIC_ETHERSCAN_API_KEY=
+
+# Verification: one key for all explorers of Etherscan. KaiaScan needs none
+ETHERSCAN_API_KEY=
+
+# Optional: the address that registry and hook are offered to
+NEW_OWNER_ADDRESS=
 ```
 
 ## Verification
 
-After deployment, verify contracts on block explorers:
+After deployment, verify contracts on block explorers, from the commit that the record names:
 
 ```bash
 npm run verify:ethereum:mainnet

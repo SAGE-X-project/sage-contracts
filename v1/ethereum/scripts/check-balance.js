@@ -1,33 +1,25 @@
-const hre = require("hardhat");
+import { network } from "hardhat";
+import { describeError } from "./lib/secrets.js";
 
 async function main() {
-  const [deployer] = await hre.ethers.getSigners();
-  const network = await hre.ethers.provider.getNetwork();
-  
-  console.log("=" .repeat(50));
-  console.log(" Account Balance Check");
-  console.log("=" .repeat(50));
-  console.log("Network:", network.name);
-  console.log("Chain ID:", network.chainId);
-  console.log("Account:", deployer.address);
-  
-  const balance = await hre.ethers.provider.getBalance(deployer.address);
-  console.log("Balance:", hre.ethers.formatEther(balance), "KLAY");
-  console.log("=" .repeat(50));
-  
-  if (balance === 0n) {
-    console.log("  Your account has no KLAY!");
-    console.log("Get test KLAY from: https://kairos.wallet.kaia.io/faucet");
-  } else if (balance < hre.ethers.parseEther("0.1")) {
-    console.log("  Low balance! Consider getting more test KLAY.");
-  } else {
-    console.log(" Sufficient balance for deployment and testing.");
-  }
+  const connection = await network.create();
+  const { ethers } = connection;
+  const [account] = await ethers.getSigners();
+  if (!account) throw new Error("No account; set the private key of the network in the environment");
+  const { chainId } = await ethers.provider.getNetwork();
+  const balance = await ethers.provider.getBalance(account.address);
+
+  console.log("\n Account Balance Check");
+  console.log("=".repeat(50));
+  console.log("Network:", connection.networkName);
+  console.log("Chain ID:", chainId.toString());
+  console.log("Account:", account.address);
+  console.log("Balance:", ethers.formatEther(balance));
+  if (balance === 0n) console.log("The account has no balance. Kairos faucet: https://kairos.wallet.kaia.io/faucet");
+  await connection.close();
 }
 
-main()
-  .then(() => process.exit(0))
-  .catch((error) => {
-    console.error(error);
-    process.exit(1);
-  });
+main().catch((error) => {
+  console.error(`\n Balance check failed: ${describeError(error)}`);
+  process.exitCode = 1;
+});

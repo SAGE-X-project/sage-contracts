@@ -194,11 +194,34 @@ describe("Registry stake", function () {
     it("can be withdrawn when the settings of the registry let nobody register", async function () {
       const registration = newRegistration(alice.address);
       await commit(alice, registration, STAKE);
-      await registry.connect(admin).setVerifyHook(bob.address); // not a contract, so every registration reverts
+      await registry.connect(admin).setVerifyHook(registryAddress); // no hook, so every registration reverts
       await registry.connect(admin).setRegistrationStake(MaxUint256);
       await advance(61);
       await expect(reveal(alice, registration)).to.be.revert(ethers);
       expect(await gain(alice, () => withdraw(alice))).to.equal(STAKE);
+    });
+
+    it("is not needed to end a commitment while the required stake is 0, and nothing is paid then", async function () {
+      await registered(bob); // ether of somebody else in the registry
+      await registry.connect(admin).setRegistrationStake(0n);
+      const registration = newRegistration(alice.address);
+      const isOpen = async () => (await registry.registrationCommitments(alice.address)).timestamp > 0n;
+      for (const wait of [0, 2 * DELAY]) { // also after the commitment has expired
+        await commit(alice, registration, 0n);
+        await advance(wait);
+        let ending;
+        expect(await gain(alice, () => (ending = withdraw(alice)))).to.equal(0n);
+        await expect(ending).to.emit(registry, "CommitmentRecorded").withArgs(alice.address, ZeroHash, () => true);
+        expect(await isOpen()).to.equal(false);
+        await expect(withdraw(alice)).to.be.revertedWith("No deposit");
+      }
+      await expect(reveal(alice, registration)).to.be.revertedWith("No commitment found");
+
+      // A registration uses the commitment up, so there is nothing to end after it.
+      await registered(alice, 0n);
+      await expect(withdraw(alice)).to.be.revertedWith("No deposit");
+      expect(await isOpen()).to.equal(true);
+      expect(await held()).to.equal(STAKE);
     });
 
     it("is reported with a zero commitment hash when it is withdrawn", async function () {
@@ -578,6 +601,15 @@ describe("Registry stake", function () {
       await account.setRefuses(true);
       for (let i = 0; i < 2; i++) await deactivate(operator, agent);
       expect(await registry.isAgentActive(agent.did)).to.equal(false);
+    });
+
+    it("can end a commitment without a deposit while it refuses ether", async function () {
+      await call("withdrawDeposit", []);
+      await registry.connect(admin).setRegistrationStake(0n);
+      await call("commitRegistration", [registration.commitment]);
+      await account.setRefuses(true);
+      await call("withdrawDeposit", []);
+      expect((await registry.registrationCommitments(await account.getAddress())).timestamp).to.equal(0n);
     });
 
     it("keeps the deposit of its commitment in the registry while it refuses ether", async function () {

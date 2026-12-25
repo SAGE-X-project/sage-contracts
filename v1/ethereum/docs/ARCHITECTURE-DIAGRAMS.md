@@ -69,7 +69,7 @@
 | Component | Purpose | Type |
 |-----------|---------|------|
 | **AgentCardRegistry** | Main agent identity & multi-key management | Core Contract |
-| **AgentCardStorage** | Isolated storage layer for upgradability | Abstract Contract |
+| **AgentCardStorage** | State variables, structs and events of the registry | Abstract Contract |
 | **AgentCardVerifyHook** | Pre-registration validation & security | Hook Contract |
 | **ERC8004ValidationRegistry** | Task validation coordination | Standalone |
 | **ERC8004ReputationRegistry** | Agent reputation tracking | Standalone |
@@ -94,7 +94,7 @@
 │  │  • Multi-key support (ECDSA, Ed25519, X25519)     │    │
 │  │  • Commit-reveal pattern                           │    │
 │  │  • Stake & time-lock activation                    │    │
-│  │  • KME public key storage (X25519)                 │    │
+│  │  • KEM public key storage (X25519)                 │    │
 │  │  • ERC-8004 compliant interface                    │    │
 │  └──────────────┬─────────────────────────────────────┘    │
 │                 │ inherits                                  │
@@ -105,7 +105,7 @@
 │  │  • Agent metadata mapping                          │    │
 │  │  • Multi-key storage                               │    │
 │  │  • Commit-reveal data                              │    │
-│  │  • Nonce & rate limiting                           │    │
+│  │  • Change count & rate limiting                    │    │
 │  │  • Public key reuse prevention                     │    │
 │  └──────────────┬─────────────────────────────────────┘    │
 │                 │ validates with                            │
@@ -168,7 +168,7 @@
                   │                          │
                   │  • Multi-key support     │
                   │  • Commit-reveal         │
-                  │  • KME key storage       │
+                  │  • KEM key storage       │
                   │  • Native ERC-8004       │
                   └────────┬─────────────────┘
                            │
@@ -218,14 +218,13 @@
      │    [60 seconds]                                 │
      │                                                │
      │                                                │
-     │ 4. registerAgent(                              │
+     │ 4. registerAgentWithParams(                    │
      │      RegistrationParams {                      │
      │        did, name, description,                 │
-     │        endpoint, keys[], keyTypes[],           │
-     │        signatures[], capabilities,             │
-     │        kmePublicKey (optional)                 │
-     │      },                                        │
-     │      salt                                      │
+     │        endpoint, capabilities,                 │
+     │        keys[], keyTypes[],                     │
+     │        signatures[], salt                      │
+     │      }                                         │
      │    )                                           │
      ├───────────────────────────────────────────────►│
      │                                                │
@@ -296,9 +295,10 @@ paid it, in a call of that account.
                                                    └─────────────────┘
 ```
 
-`closeAgent` accepts every inactive agent, also one that was never activated. Deactivating again changes nothing. A pause
-stops commitments, registrations, activations, agent updates and key changes. Deactivations, operator approvals,
-`closeAgent` and `withdrawDeposit` go on.
+`closeAgent` accepts every inactive agent, also one that was never activated. After it the entry of the agent cannot
+change any more. `withdrawDeposit` also ends a commitment that has no deposit. A pause stops commitments, registrations,
+activations, agent updates and new keys. `revokeKey`, deactivations, operator approvals, `closeAgent` and
+`withdrawDeposit` go on.
 
 ### Multi-Key Support
 
@@ -327,17 +327,17 @@ stops commitments, registrations, activations, agent updates and key changes. De
 │  └──────────────────────────────────────────────────┘ │
 │                                                        │
 │  ┌──────────────────────────────────────────────────┐ │
-│  │ Key 3: X25519 (KME Public Key)                   │ │
+│  │ Key 3: X25519 (KEM Public Key)                   │ │
 │  │  • Public Key: 0x... (32 bytes)                  │ │
 │  │  • Signature: empty (no proof for this type)     │ │
 │  │  • Verified: listed by the owner or an operator  │ │
 │  │  • Use: HPKE encryption, ECDH key exchange       │ │
-│  │  • Stored in: agent.kmePublicKey field           │ │
+│  │  • Stored in: agent.kemPublicKey field           │ │
 │  └──────────────────────────────────────────────────┘ │
 │                                                        │
 │  Total Keys: 3/10                                     │
 │  Storage: 3 x keyHash in keyHashes[]                  │
-│           + 1 kmePublicKey in metadata                │
+│           + 1 kemPublicKey in metadata                │
 └────────────────────────────────────────────────────────┘
 ```
 
@@ -640,28 +640,28 @@ stops commitments, registrations, activations, agent updates and key changes. De
 │                                                            │
 │  Registration Flow:                                        │
 │  ┌───────────────────┐                                    │
-│  │ commitRegistration│ ~50k gas                           │
+│  │ commitRegistration│ ~144k gas (first of an account)    │
 │  └─────────┬─────────┘                                    │
 │            │                                               │
 │            ▼                                               │
 │  ┌───────────────────┐                                    │
-│  │ registerAgent     │ ~650k gas (multi-key)              │
-│  │                   │ ~450k gas (single key)             │
+│  │ registerAgent-    │ ~1.8M gas (one key of each type)   │
+│  │ WithParams        │ ~0.8M gas (1 secp256k1 key)        │
 │  └─────────┬─────────┘                                    │
 │            │                                               │
 │            ▼                                               │
 │  ┌───────────────────┐                                    │
-│  │ activateAgent     │ ~45k gas                           │
+│  │ activateAgent     │ ~70k gas                           │
 │  └───────────────────┘                                    │
 │                                                            │
 │  Key Management:                                           │
 │  ┌───────────────────┐                                    │
-│  │ addKey            │ ~0.3M gas (Ed25519: ~0.8M)         │
+│  │ addKey            │ ~0.4M gas (Ed25519: ~0.8M)         │
 │  └─────────┬─────────┘                                    │
 │            │                                               │
 │            ▼                                               │
 │  ┌───────────────────┐                                    │
-│  │ revokeKey         │ ~70k gas                           │
+│  │ revokeKey         │ ~64k gas                           │
 │  └───────────────────┘                                    │
 │                                                            │
 │  Validation Flow:                                         │
@@ -715,14 +715,14 @@ stops commitments, registrations, activations, agent updates and key changes. De
 │  │ • Multi-key signature verification               │ │
 │  │ • Active agent status checks                      │ │
 │  │ • Owner/operator role separation                  │ │
-│  │ • KME public key verification (X25519)            │ │
+│  │ • KEM public key verification (X25519)            │ │
 │  └────────────────────────────────────────────────────┘ │
 │                           ▼                              │
 │  Layer 2: Transaction Security                          │
 │  ┌────────────────────────────────────────────────────┐ │
 │  │ • Commit-reveal pattern (front-running)           │ │
 │  │ • ChainId in commitments (cross-chain replay)     │ │
-│  │ • Nonce tracking (replay attacks)                 │ │
+│  │ • Key proofs bound to the DID (chapter 06)        │ │
 │  │ • Timing constraints (MEV protection)             │ │
 │  │ • Stake requirement (0.01 ETH)                    │ │
 │  └────────────────────────────────────────────────────┘ │
@@ -810,18 +810,17 @@ stops commitments, registrations, activations, agent updates and key changes. De
 
 ```
 ┌─────────────────────────────────────────────────────────┐
-│  Contract Sizes (Approximate)                           │
+│  Runtime Sizes in Bytes (limit: 24,576 per contract)    │
 │                                                         │
-│  AgentCardRegistry.sol:             ~18 KB              │
-│  AgentCardStorage.sol:              ~8 KB               │
-│  AgentCardVerifyHook.sol:           ~6 KB               │
-│  ERC8004ValidationRegistry.sol:     ~20 KB              │
-│  ERC8004ReputationRegistry.sol:     ~12 KB              │
-│  TEEKeyRegistry.sol:                ~18 KB              │
-│  SimpleMultiSig.sol:                ~8 KB               │
-│  TimelockController.sol:            ~12 KB              │
-│                                                         │
-│  Total System Size:                 ~102 KB             │
+│  AgentCardRegistry.sol:             22,954              │
+│    (includes AgentCardStorage.sol)                      │
+│  AgentCardVerifyHook.sol:            3,776              │
+│  Ed25519Verifier.sol:                9,247              │
+│  ERC8004ValidationRegistry.sol:      9,283              │
+│  ERC8004ReputationRegistry.sol:      4,418              │
+│  ERC8004IdentityRegistry.sol:        4,755              │
+│  TEEKeyRegistry.sol:                12,273              │
+│  SimpleMultiSig.sol:                 5,501              │
 │                                                         │
 │  Optimization Techniques:                               │
 │  • Custom errors instead of strings (-30% gas)          │
@@ -876,19 +875,19 @@ This architecture provides:
 
 - **Multi-Key Support**: ECDSA, Ed25519, X25519 in a single agent
 - **Native ERC-8004**: Direct implementation, no adapter needed
-- **KME Integration**: X25519 public key storage for HPKE
+- **KEM Integration**: X25519 public key storage for HPKE
 - **Front-Running Protection**: Commit-reveal pattern
 - **Sybil Resistance**: Stake + rate limiting + time-lock
 - **DoS Resistance**: Array bounds and gas limit controls
 - **Community Governance**: Decentralized TEE key approval
 - **Modular Design**: Independent contracts with clear interfaces
-- **Upgradable**: Separate storage layer enables future upgrades
+- **Not Upgradeable**: A new version is a new deployment that starts empty
 - **Audit Ready**: Comprehensive documentation and test coverage
 
 **Key Improvements over V2/V3/V4**:
 - Native ERC-8004 implementation (no adapter)
 - Multi-key support with key lifecycle management
-- KME public key storage for HPKE encryption
+- KEM public key storage for HPKE encryption
 - Time-locked activation for community review
 - Public key reuse prevention
 - Enhanced rate limiting and anti-Sybil measures
@@ -896,5 +895,5 @@ This architecture provides:
 ---
 
 **Document Version**: 2.0
-**Last Updated**: 2025-11-01
+**Last Updated**: 2026-12-25
 **Status**: Current - Reflects AgentCard Architecture

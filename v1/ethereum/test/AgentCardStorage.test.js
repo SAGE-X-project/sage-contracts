@@ -63,7 +63,7 @@ describe("AgentCardStorage", function () {
         updatedAt: Math.floor(Date.now() / 1000),
         active: false,
         chainId: 31337,
-        kemPublicKey: "0x", // Empty KME key (optional field)
+        kemPublicKey: "0x", // Empty KEM key (optional field)
       };
 
       // Store test agent
@@ -85,7 +85,7 @@ describe("AgentCardStorage", function () {
       expect(retrieved.updatedAt).to.equal(metadata.updatedAt);
       expect(retrieved.active).to.equal(metadata.active);
       expect(retrieved.chainId).to.equal(metadata.chainId);
-      expect(retrieved.kemPublicKey).to.equal(metadata.kemPublicKey); // ✅ Verify KME key
+      expect(retrieved.kemPublicKey).to.equal(metadata.kemPublicKey); // ✅ Verify KEM key
     });
 
     /**
@@ -251,7 +251,7 @@ describe("AgentCardStorage", function () {
         updatedAt: 100,
         active: false,
         chainId: 31337,
-        kemPublicKey: "0x", // Empty KME key (optional field)
+        kemPublicKey: "0x", // Empty KEM key (optional field)
       };
 
       await storage.setAgentMetadata(agentId, agentData);

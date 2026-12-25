@@ -1,284 +1,121 @@
-import hre from "hardhat";
-import { network } from "hardhat";
-import fs from "fs";
-import path from "path";
-import { fileURLToPath } from "url";
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
-// Initialize ethers from network connection (Hardhat 3.x pattern)
-const { ethers } = await network.connect();
-
+// SPDX-License-Identifier: MIT
 /**
- * AgentCard Multi-Chain Deployment Script
- *
- * Deploys AgentCardRegistry and AgentCardVerifyHook to any supported network
- *
- * Supported Networks:
- * - Ethereum: mainnet, sepolia
- * - Kaia: cypress (mainnet), kairos (testnet)
- * - BSC: mainnet, testnet
- * - Base: mainnet, sepolia
- * - Arbitrum: mainnet, sepolia
- * - Optimism: mainnet, sepolia
+ * AgentCard deployment: AgentCardVerifyHook, Ed25519Verifier and AgentCardRegistry
  *
  * Usage:
  *   npx hardhat run scripts/deploy-agentcard.js --network <network>
  *
- * Example:
- *   npx hardhat run scripts/deploy-agentcard.js --network kairos
+ * Without --network the script runs on the simulated network of the process and saves nothing.
+ *
+ * Environment (.env is read as well), see scripts/lib/networks.js for the names of each network:
+ *   <network>_RPC_URL                  RPC URL, required on a public network
+ *   PRIVATE_KEY / MAINNET_PRIVATE_KEY  key of the deployer, required on a public network
+ *   NEW_OWNER_ADDRESS                  optional; registry and hook are offered to this address, which has to accept
+ *
+ * The registry cannot be changed after the deployment. It is deployed only if the node answers with the chain ID of the
+ * network, if the Ed25519 verifier passes a check and, on a public network, if the sources are committed.
  */
+import hre from 'hardhat';
+import {
+  compilerSettings,
+  deployAgentCard,
+  offerOwnership,
+  parseNewOwner,
+  readOwners,
+  requireCommittedSources,
+  saveRecord,
+  sourceCommit
+} from './lib/agentcard.js';
+import { explorerUrl, identifyNetwork, networkEntry, requireDeployEnvironment } from './lib/networks.js';
+import { describeError } from './lib/secrets.js';
 
-// Network name mapping for deployment files
-const NETWORK_NAME_MAP = {
-  // Ethereum
-  mainnet: 'ethereum-mainnet',
-  sepolia: 'ethereum-sepolia',
+const LINE = '='.repeat(80);
 
-  // Kaia
-  cypress: 'kaia-mainnet',
-  kaia: 'kaia-mainnet',
-  kairos: 'kaia-kairos',
+function printOwners(owners) {
+  console.log('\n Owners:');
+  for (const [name, { owner, pendingOwner }] of Object.entries(owners)) {
+    const offer = /^0x0+$/.test(pendingOwner) ? '' : `, offered to ${pendingOwner}`;
+    console.log(`   ${`${name}:`.padEnd(21)} ${owner}${offer}`);
+  }
+}
 
-  // BSC
-  bsc: 'bsc-mainnet',
-  bscTestnet: 'bsc-testnet',
+function printSummary(network, record) {
+  console.log(`\n${LINE}\n Deployment Complete!\n${LINE}\n\n Summary:`);
+  console.log(`   Network:              ${record.network}`);
+  console.log(`   Chain ID:             ${record.chainId}`);
+  console.log(`   Commit:               ${record.source.commit ?? 'unknown'}${record.source.modified ? ' (modified)' : ''}`);
+  for (const [name, { address }] of Object.entries(record.contracts)) {
+    console.log(`   ${`${name}:`.padEnd(21)} ${address}`);
+    if (network.explorer) console.log(`   ${''.padEnd(21)} ${explorerUrl(network, address)}`);
+  }
+  const gasUsed = Object.values(record.contracts).reduce((sum, entry) => sum + BigInt(entry.gasUsed), 0n);
+  console.log(`   Total Gas Used:       ${gasUsed}`);
+}
 
-  // Base
-  base: 'base-mainnet',
-  baseSepolia: 'base-sepolia',
-
-  // Arbitrum
-  arbitrumOne: 'arbitrum-mainnet',
-  arbitrum: 'arbitrum-mainnet',
-  arbitrumSepolia: 'arbitrum-sepolia',
-
-  // Optimism
-  optimism: 'optimism-mainnet',
-  optimisticEthereum: 'optimism-mainnet',
-  optimismSepolia: 'optimism-sepolia',
-
-  // Local
-  localhost: 'localhost',
-  hardhat: 'hardhat'
-};
+function save(network, record) {
+  if (network.inProcess) return;
+  const files = saveRecord(network, record);
+  console.log(`\n Saved: ${files.map((file) => `deployments/${file}`).join(', ')}`);
+}
 
 async function main() {
-  console.log("\n AgentCard Multi-Chain Deployment");
-  console.log("=".repeat(80));
+  console.log(`\n AgentCard Deployment\n${LINE}`);
+  // The checks that need no node come first
+  const source = sourceCommit();
+  const selected = networkEntry(hre.globalOptions.network ?? 'default');
+  requireDeployEnvironment(selected);
+  requireCommittedSources(selected, source);
 
-  // Get network info
-  const networkInfo = await ethers.provider.getNetwork();
-  const networkName = hre.network.name || "localhost";
-  const deploymentNetworkName = NETWORK_NAME_MAP[networkName] || networkName;
-
-  console.log(` Network: ${networkName} (Chain ID: ${networkInfo.chainId})`);
-  console.log(` Deployment ID: ${deploymentNetworkName}`);
-
-  // Get deployer account
+  const connection = await hre.network.create();
+  const { ethers } = connection;
+  const network = await identifyNetwork(connection);
   const [deployer] = await ethers.getSigners();
-  console.log(` Deployer: ${deployer.address}`);
-
+  const newOwner = parseNewOwner(ethers, process.env.NEW_OWNER_ADDRESS, deployer.address);
   const balance = await ethers.provider.getBalance(deployer.address);
-  console.log(` Balance: ${ethers.formatEther(balance)} ETH`);
+  console.log(` Network: ${network.name} (${network.id}, chain ID ${network.chainId})`);
+  console.log(` Deployer: ${deployer.address}, balance ${ethers.formatEther(balance)}`);
+  if (balance === 0n) throw new Error('The deployer has no balance');
 
-  if (balance === 0n) {
-    console.error("\n Error: Deployer has no balance!");
-    process.exit(1);
-  }
-
-  console.log("=".repeat(80));
-
-  // Deploy AgentCardVerifyHook first (required for Registry constructor)
-  console.log("\n [1/3] Deploying AgentCardVerifyHook...");
-  const AgentCardVerifyHook = await ethers.getContractFactory("AgentCardVerifyHook");
-  const hook = await AgentCardVerifyHook.deploy();
-  await hook.waitForDeployment();
-  const hookAddress = await hook.getAddress();
-
-  console.log(`    AgentCardVerifyHook: ${hookAddress}`);
-
-  const hookDeployTx = hook.deploymentTransaction();
-  const hookReceipt = await hookDeployTx.wait();
-  console.log(`    Gas used: ${hookReceipt.gasUsed.toString()}`);
-  console.log(`    Block: ${hookReceipt.blockNumber}`);
-  console.log(`    Tx: ${hookReceipt.hash}`);
-
-  // Deploy Ed25519Verifier (required for Registry constructor; the registry cannot change it later)
-  console.log("\n [2/3] Deploying Ed25519Verifier...");
-  const Ed25519Verifier = await ethers.getContractFactory("Ed25519Verifier");
-  const verifier = await Ed25519Verifier.deploy();
-  await verifier.waitForDeployment();
-  const verifierAddress = await verifier.getAddress();
-
-  console.log(`    Ed25519Verifier: ${verifierAddress}`);
-
-  const verifierReceipt = await verifier.deploymentTransaction().wait();
-  console.log(`    Gas used: ${verifierReceipt.gasUsed.toString()}`);
-  console.log(`    Block: ${verifierReceipt.blockNumber}`);
-  console.log(`    Tx: ${verifierReceipt.hash}`);
-
-  // Deploy AgentCardRegistry with hook and verifier addresses
-  console.log("\n [3/3] Deploying AgentCardRegistry...");
-  const AgentCardRegistry = await ethers.getContractFactory("AgentCardRegistry");
-  const registry = await AgentCardRegistry.deploy(hookAddress, verifierAddress);
-  await registry.waitForDeployment();
-  const registryAddress = await registry.getAddress();
-
-  console.log(`    AgentCardRegistry: ${registryAddress}`);
-
-  // Get deployment transaction info
-  const registryDeployTx = registry.deploymentTransaction();
-  const registryReceipt = await registryDeployTx.wait();
-  console.log(`    Gas used: ${registryReceipt.gasUsed.toString()}`);
-  console.log(`    Block: ${registryReceipt.blockNumber}`);
-  console.log(`    Tx: ${registryReceipt.hash}`);
-
-  console.log("\n Hook and Ed25519 verifier configured in constructor");
-
-  // Prepare deployment info
+  const confirmations = network.local ? 1 : 2;
+  const { contracts, entries } = await deployAgentCard(ethers, { confirmations, log: console.log });
   const timestamp = Date.now();
-  const deploymentInfo = {
-    network: deploymentNetworkName,
-    chainId: networkInfo.chainId.toString(),
-    timestamp: timestamp,
+  const record = {
+    network: network.id,
+    chainId: String(network.chainId),
+    timestamp,
     deployedAt: new Date(timestamp).toISOString(),
-    contracts: {
-      AgentCardRegistry: {
-        address: registryAddress,
-        deployer: deployer.address,
-        blockNumber: registryReceipt.blockNumber,
-        transactionHash: registryReceipt.hash,
-        gasUsed: registryReceipt.gasUsed.toString(),
-        constructorArgs: [hookAddress, verifierAddress],
-        verified: false
-      },
-      AgentCardVerifyHook: {
-        address: hookAddress,
-        deployer: deployer.address,
-        blockNumber: hookReceipt.blockNumber,
-        transactionHash: hookReceipt.hash,
-        gasUsed: hookReceipt.gasUsed.toString(),
-        constructorArgs: [],
-        verified: false
-      },
-      Ed25519Verifier: {
-        address: verifierAddress,
-        deployer: deployer.address,
-        blockNumber: verifierReceipt.blockNumber,
-        transactionHash: verifierReceipt.hash,
-        gasUsed: verifierReceipt.gasUsed.toString(),
-        constructorArgs: [],
-        verified: false
-      }
-    },
-    configuration: {
-      hookConfigured: true,
-      hookAddress: hookAddress,
-      ed25519VerifierAddress: verifierAddress
-    },
-    features: {
-      erc8004Compliant: true,
-      commitRevealPattern: true,
-      multiKeySupport: true,
-      maxKeysPerAgent: 10,
-      supportedKeyTypes: ["ECDSA", "Ed25519", "X25519"]
-    }
+    source,
+    compiler: compilerSettings(hre.config),
+    contracts: entries,
+    owners: await readOwners(contracts)
   };
+  // Saved before the transfer, so that a failure there does not lose the addresses
+  save(network, record);
+  printSummary(network, record);
 
-  // Save deployment info
-  const deploymentPath = path.join(__dirname, "../deployments");
-  if (!fs.existsSync(deploymentPath)) {
-    fs.mkdirSync(deploymentPath, { recursive: true });
+  if (newOwner) {
+    await offerOwnership(contracts, newOwner, { confirmations });
+    const owners = await readOwners(contracts);
+    save(network, { ...record, owners });
+    printOwners(owners);
+    console.log(`\n ${newOwner} has to call acceptOwnership() on both contracts.`);
+    console.log(' Until then the deployer stays the owner.');
+  } else {
+    printOwners(record.owners);
+    console.log('\n To give both contracts to another owner, call transferOwnership(address) on each of them, or set');
+    console.log(' NEW_OWNER_ADDRESS for the next deployment. The new owner then has to call acceptOwnership().');
   }
 
-  // Save timestamped deployment file
-  const fileName = `${deploymentNetworkName}-agentcard-${timestamp}.json`;
-  const filePath = path.join(deploymentPath, fileName);
-  fs.writeFileSync(filePath, JSON.stringify(deploymentInfo, null, 2));
-  console.log(`\n Deployment info saved: deployments/${fileName}`);
-
-  // Save latest deployment file
-  const latestFileName = `${deploymentNetworkName}-latest.json`;
-  const latestFilePath = path.join(deploymentPath, latestFileName);
-  fs.writeFileSync(latestFilePath, JSON.stringify(deploymentInfo, null, 2));
-  console.log(` Latest deployment: deployments/${latestFileName}`);
-
-  // Print summary
-  console.log("\n" + "=".repeat(80));
-  console.log(" Deployment Complete!");
-  console.log("=".repeat(80));
-  console.log("\n Summary:");
-  console.log(`   Network:              ${deploymentNetworkName}`);
-  console.log(`   Chain ID:             ${networkInfo.chainId}`);
-  console.log(`   AgentCardRegistry:    ${registryAddress}`);
-  console.log(`   AgentCardVerifyHook:  ${hookAddress}`);
-  console.log(`   Ed25519Verifier:      ${verifierAddress}`);
-  console.log(`   Total Gas Used:       ${(registryReceipt.gasUsed + hookReceipt.gasUsed + verifierReceipt.gasUsed).toString()}`);
-
-  console.log("\n Next Steps:");
-  console.log(`   1. Verify contracts on block explorer`);
-  console.log(`   2. Run: npx hardhat run scripts/verify-agentcard.js --network ${networkName}`);
-  console.log(`   3. Test agent registration`);
-
-  if (networkName !== 'localhost' && networkName !== 'hardhat') {
-    console.log("\n Block Explorer URLs:");
-    const explorerUrls = getExplorerUrls(deploymentNetworkName, registryAddress, hookAddress, verifierAddress);
-    console.log(`   Registry:  ${explorerUrls.registry}`);
-    console.log(`   Hook:      ${explorerUrls.hook}`);
-    console.log(`   Verifier:  ${explorerUrls.verifier}`);
+  if (!network.local) {
+    console.log(`\n Next: npx hardhat run scripts/verify-agentcard.js --network ${network.name}`);
+    console.log(' Git ignores the saved files. Enter the deployment in v1/docs/DEPLOYMENTS.md.');
   }
-
-  console.log("\n");
+  await connection.close();
 }
 
-/**
- * Get block explorer URLs for the deployed contracts
- */
-function getExplorerUrls(network, registryAddress, hookAddress, verifierAddress) {
-  const explorers = {
-    // Ethereum
-    'ethereum-mainnet': 'https://etherscan.io/address/',
-    'ethereum-sepolia': 'https://sepolia.etherscan.io/address/',
-
-    // Kaia
-    'kaia-mainnet': 'https://kaiascan.io/account/',
-    'kaia-kairos': 'https://kairos.kaiascan.io/account/',
-
-    // BSC
-    'bsc-mainnet': 'https://bscscan.com/address/',
-    'bsc-testnet': 'https://testnet.bscscan.com/address/',
-
-    // Base
-    'base-mainnet': 'https://basescan.org/address/',
-    'base-sepolia': 'https://sepolia.basescan.org/address/',
-
-    // Arbitrum
-    'arbitrum-mainnet': 'https://arbiscan.io/address/',
-    'arbitrum-sepolia': 'https://sepolia.arbiscan.io/address/',
-
-    // Optimism
-    'optimism-mainnet': 'https://optimistic.etherscan.io/address/',
-    'optimism-sepolia': 'https://sepolia-optimistic.etherscan.io/address/'
-  };
-
-  const baseUrl = explorers[network] || 'Unknown explorer';
-
-  return {
-    registry: baseUrl + registryAddress,
-    hook: baseUrl + hookAddress,
-    verifier: baseUrl + verifierAddress
-  };
+try {
+  await main();
+} catch (error) {
+  console.error(`\n Deployment failed: ${describeError(error)}`);
+  process.exitCode = 1;
 }
-
-// Execute deployment
-main()
-  .then(() => process.exit(0))
-  .catch((error) => {
-    console.error("\n Deployment failed:");
-    console.error(error);
-    process.exit(1);
-  });
-
-export default main;

@@ -1,14 +1,16 @@
-import hre from "hardhat";
 import { network } from "hardhat";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
+import { identifyNetwork } from "./lib/networks.js";
+import { describeError } from "./lib/secrets.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 // Initialize ethers from network connection (Hardhat 3.x pattern)
-const { ethers } = await network.connect();
+const connection = await network.create();
+const { ethers } = connection;
 
 /**
  * ERC-8004 Multi-Contract Deployment Script
@@ -22,35 +24,13 @@ const { ethers } = await network.connect();
  *   npx hardhat run scripts/deploy-erc8004.js --network <network>
  */
 
-// Network name mapping for deployment files
-const NETWORK_NAME_MAP = {
-  mainnet: 'ethereum-mainnet',
-  sepolia: 'ethereum-sepolia',
-  cypress: 'kaia-mainnet',
-  kaia: 'kaia-mainnet',
-  kairos: 'kaia-kairos',
-  bsc: 'bsc-mainnet',
-  bscTestnet: 'bsc-testnet',
-  base: 'base-mainnet',
-  baseSepolia: 'base-sepolia',
-  arbitrumOne: 'arbitrum-mainnet',
-  arbitrum: 'arbitrum-mainnet',
-  arbitrumSepolia: 'arbitrum-sepolia',
-  optimism: 'optimism-mainnet',
-  optimisticEthereum: 'optimism-mainnet',
-  optimismSepolia: 'optimism-sepolia',
-  localhost: 'localhost',
-  hardhat: 'hardhat'
-};
-
 async function main() {
   console.log("\n ERC-8004 Standalone Contracts Deployment");
   console.log("=".repeat(80));
 
   // Get network info
   const networkInfo = await ethers.provider.getNetwork();
-  const networkName = hre.network.name || "localhost";
-  const deploymentNetworkName = NETWORK_NAME_MAP[networkName] || networkName;
+  const { name: networkName, id: deploymentNetworkName } = await identifyNetwork(connection);
 
   console.log(` Network: ${networkName} (Chain ID: ${networkInfo.chainId})`);
   console.log(` Deployment ID: ${deploymentNetworkName}`);
@@ -260,8 +240,7 @@ function getExplorerUrls(network, identityAddress, reputationAddress, validation
 main()
   .then(() => process.exit(0))
   .catch((error) => {
-    console.error("\n Deployment failed:");
-    console.error(error);
+    console.error(`\n Deployment failed: ${describeError(error)}`);
     process.exit(1);
   });
 

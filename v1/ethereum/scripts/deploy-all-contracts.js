@@ -1,13 +1,16 @@
-import hre from "hardhat";
 import { network } from "hardhat";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
+import { checkVerifier } from "./lib/agentcard.js";
+import { identifyNetwork } from "./lib/networks.js";
+import { describeError } from "./lib/secrets.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const { ethers } = await network.connect();
+const connection = await network.create();
+const { ethers } = connection;
 
 /**
  * SAGE Complete Contract Deployment Script
@@ -22,34 +25,13 @@ const { ethers } = await network.connect();
  *   npm run deploy:all
  */
 
-const NETWORK_NAME_MAP = {
-  mainnet: 'ethereum-mainnet',
-  sepolia: 'ethereum-sepolia',
-  cypress: 'kaia-mainnet',
-  kaia: 'kaia-mainnet',
-  kairos: 'kaia-kairos',
-  bsc: 'bsc-mainnet',
-  bscTestnet: 'bsc-testnet',
-  base: 'base-mainnet',
-  baseSepolia: 'base-sepolia',
-  arbitrumOne: 'arbitrum-mainnet',
-  arbitrum: 'arbitrum-mainnet',
-  arbitrumSepolia: 'arbitrum-sepolia',
-  optimism: 'optimism-mainnet',
-  optimisticEthereum: 'optimism-mainnet',
-  optimismSepolia: 'optimism-sepolia',
-  localhost: 'localhost',
-  hardhat: 'hardhat'
-};
-
 async function main() {
   console.log("\n=".repeat(80));
   console.log(" SAGE Complete Contract Deployment");
   console.log("=".repeat(80));
 
   const networkInfo = await ethers.provider.getNetwork();
-  const networkName = hre.network.name || "localhost";
-  const deploymentNetworkName = NETWORK_NAME_MAP[networkName] || networkName;
+  const { name: networkName, id: deploymentNetworkName } = await identifyNetwork(connection);
 
   console.log(`\n Network: ${networkName} (Chain ID: ${networkInfo.chainId})`);
   console.log(` Deployment ID: ${deploymentNetworkName}`);
@@ -248,6 +230,10 @@ async function main() {
     constructorArgs: []
   };
 
+  // The registry keeps the address of the verifier for ever
+  await checkVerifier(ethers, verifier);
+  console.log("    Accepts a valid signature and refuses an invalid one");
+
   // 3.3 AgentCardRegistry
   console.log("\n [8/8] Deploying AgentCardRegistry...");
   const AgentCardRegistry = await ethers.getContractFactory("AgentCardRegistry");
@@ -332,8 +318,7 @@ async function main() {
 main()
   .then(() => process.exit(0))
   .catch((error) => {
-    console.error("\n Deployment failed:");
-    console.error(error);
+    console.error(`\n Deployment failed: ${describeError(error)}`);
     process.exit(1);
   });
 

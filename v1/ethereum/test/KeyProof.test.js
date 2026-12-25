@@ -308,7 +308,7 @@ describe("AgentCardRegistry key proofs", function () {
         .to.emit(registry, "KeyRevoked").withArgs(agentId, aHash, anyTime);
     });
 
-    it("refuses key changes by strangers and while paused, and allows an approved operator", async function () {
+    it("refuses key changes by strangers, allows an approved operator, and while paused allows revokeKey only", async function () {
       const [a, b] = [newSecp256k1Key(), newEd25519Key()];
       const agentId = await registered(user1, DID1, [entry(a, DID1)]);
       const kem = newX25519Key();
@@ -321,7 +321,9 @@ describe("AgentCardRegistry key proofs", function () {
 
       await registry.connect(user1).setApprovalForAgent(agentId, user2.address, true);
       await registry.connect(owner).pause();
-      for (const change of changes) await expect(change()).to.be.revertedWithCustomError(registry, "EnforcedPause");
+      const [add, replaceKem, revoke] = changes;
+      for (const change of [add, replaceKem]) await expect(change()).to.be.revertedWithCustomError(registry, "EnforcedPause");
+      await expect(revoke()).to.be.revertedWith("Cannot revoke last key");
 
       await registry.connect(owner).unpause();
       for (const change of changes) await change();

@@ -19,7 +19,7 @@ import "@openzeppelin/contracts/access/Ownable2Step.sol";
  * - Proof of possession for every signing key (SAGE 0.9.0-draft.1.1, chapter 06 section 4)
  * - Commit-reveal pattern (prevents front-running)
  * - Cross-chain replay protection for commitments (key proofs bind the DID only)
- * - Rate limiting and anti-Sybil
+ * - Daily limit of commitments per account
  * - Emergency pause mechanism
  * - Stake requirement
  * - Time-locked activation
@@ -82,7 +82,7 @@ contract AgentCardRegistry is
     // ============ Constructor ============
 
     constructor(address _verifyHook, address _ed25519Verifier) Ownable(msg.sender) {
-        require(_verifyHook != address(0), "Invalid hook address");
+        require(_verifyHook.code.length > 0, "Invalid hook address");
         require(_ed25519Verifier.code.length > 0, "Invalid verifier address");
         ed25519Verifier = IEd25519Verifier(_ed25519Verifier);
         verifyHook = AgentCardVerifyHook(_verifyHook);
@@ -92,12 +92,19 @@ contract AgentCardRegistry is
 
     /**
      * @notice Commit to agent registration (Phase 1)
-     * @dev Prevents front-running by hiding parameters. The sender is public, so a DID that is made from the
-     *      address of the sender can be guessed from the commitment alone.
+     * @dev Hides the DID and the keys until the registration. The first registration of a DID or of a signing key
+     *      counts, and the sender of a commitment is public. A DID that others can guess, such as one made from
+     *      the address of the sender, can therefore be taken before the registration. Use signing keys that were
+     *      never published.
      *
      *      The ether sent is the deposit of the caller. It counts towards every later commitment of the caller,
      *      also when the earlier one has expired, and the registration makes all of it the stake of the agent.
      *      Until then withdrawDeposit returns it.
+     *
+     *      Deposit and stake go back to the account that paid them and to no other. An account that cannot
+     *      receive ether, such as a contract without a payable receive function, loses both for good.
+     *
+     *      An account can make MAX_DAILY_REGISTRATIONS commitments a day.
      * @param commitHash keccak256(abi.encode(did, keys, owner, salt, chainId))
      */
     function commitRegistration(bytes32 commitHash)
@@ -135,19 +142,21 @@ contract AgentCardRegistry is
     }
 
     /**
-     * @notice Get the deposit of the caller back and end the commitment of the caller
+     * @notice End the commitment of the caller and get the deposit back
      * @dev Works at any time before the registration, also after the commitment has expired and while the
-     *      registry is paused.
+     *      registry is paused. A commitment without a deposit, which is possible while registrationStake is 0,
+     *      ends without a payment.
      */
     function withdrawDeposit() external nonReentrant {
+        RegistrationCommitment storage commitment = registrationCommitments[msg.sender];
         uint256 deposit = commitmentDeposits[msg.sender];
-        require(deposit > 0, "No deposit");
+        require(deposit > 0 || (commitment.timestamp > 0 && !commitment.revealed), "No deposit");
 
         delete commitmentDeposits[msg.sender];
         delete registrationCommitments[msg.sender];
         emit CommitmentRecorded(msg.sender, bytes32(0), block.timestamp);
 
-        _payCaller(deposit);
+        if (deposit > 0) _payCaller(deposit);
     }
 
     /**
@@ -232,7 +241,7 @@ contract AgentCardRegistry is
             updatedAt: block.timestamp,
             active: false,  // Not active yet (time-locked)
             chainId: block.chainid,
-            kemPublicKey: kemKey  // X25519 KME key (can be empty if not provided)
+            kemPublicKey: kemKey  // X25519 KEM key (empty when none is supplied)
         });
 
         didToAgentId[params.did] = agentId;
@@ -253,7 +262,7 @@ contract AgentCardRegistry is
 
         emit AgentRegistered(agentId, params.did, msg.sender, block.timestamp);
 
-        // Emit KME key update if X25519 key was provided
+        // Emit KEM key update if X25519 key was provided
         if (kemKey.length > 0) {
             emit KEMKeyUpdated(agentId, _keyHash(agentId, KeyType.X25519, keccak256(kemKey)), block.timestamp);
         }
@@ -272,7 +281,7 @@ contract AgentCardRegistry is
     function activateAgent(bytes32 agentId) external whenNotPaused nonReentrant {
         require(agents[agentId].owner != address(0), "Agent not found");
         require(!agents[agentId].active, "Already active");
-        require(!agentClosed[agentId], "Agent already closed");
+        _changeEntry(agentId);
         require(!agentWithdrawn[agentId] || _isOwnerOrOperator(agentId), "Not agent owner");
         require(
             block.timestamp >= agentActivationTime[agentId],
@@ -302,6 +311,7 @@ contract AgentCardRegistry is
         whenNotPaused
         nonReentrant
     {
+        _changeEntry(agentId);
         _verifyKeyOwnership(keyType, keyData, signature, agents[agentId].did);
         _listKey(agentId, keyType, keyData, signature);
     }
@@ -310,15 +320,18 @@ contract AgentCardRegistry is
      * @notice Revoke key from agent
      * @dev Reverts when the key is not listed by this agent. Revoking the current KEM key also clears
      *      kemPublicKey, so that a revoked key is never offered for encryption.
+     *
+     *      Works while the registry is paused, because a key that has leaked must go at any time. The last key
+     *      cannot be revoked: add another one first, or deactivate the agent, which also works during a pause.
      * @param agentId Agent identifier
      * @param keyHash Identifier of the key to revoke, as in the agent's keyHashes
      */
     function revokeKey(bytes32 agentId, bytes32 keyHash)
         external
         onlyAgentOwner(agentId)
-        whenNotPaused
         nonReentrant
     {
+        _changeEntry(agentId);
         require(agents[agentId].keyHashes.length > 1, "Cannot revoke last key");
 
         _unlistKey(agentId, keyHash);
@@ -345,11 +358,10 @@ contract AgentCardRegistry is
         whenNotPaused
         nonReentrant
     {
+        _changeEntry(agentId);
         AgentMetadata storage agent = agents[agentId];
         agent.endpoint = endpoint;
         agent.capabilities = capabilities;
-        agent.updatedAt = block.timestamp;
-        agentNonce[agentId]++;
 
         emit AgentUpdated(agentId, block.timestamp);
     }
@@ -369,17 +381,18 @@ contract AgentCardRegistry is
 
     /**
      * @notice Close an inactive agent for good and get its stake back
-     * @dev This cannot be undone: nobody can activate the agent again, and its DID and signing keys stay used,
-     *      so they cannot be registered again. Only the owner can call, not an operator, 30 days or more after
-     *      the registration. Deactivate the agent first: until then anyone may complete its first activation.
-     *      Works while the registry is paused.
+     * @dev This cannot be undone: nobody can activate the agent again or change its keys and data, and its DID
+     *      and signing keys stay used, so they cannot be registered again. Only the owner can call, not an
+     *      operator, 30 days or more after the registration. Deactivate the agent first: until then anyone may
+     *      complete its first activation. Works while the registry is paused. The stake goes to the caller; see
+     *      commitRegistration for an account that cannot receive ether.
      * @param agentId Agent identifier (bytes32 hash)
      */
     function closeAgent(bytes32 agentId) external nonReentrant {
         AgentMetadata storage agent = agents[agentId];
         require(agent.owner == msg.sender, "Not agent owner");
         require(!agent.active, "Agent is active");
-        require(!agentClosed[agentId], "Agent already closed");
+        _changeEntry(agentId);
         require(block.timestamp >= agent.registeredAt + STAKE_LOCK_PERIOD, "Stake still locked");
 
         uint256 stake = agentStakes[agentId];
@@ -432,13 +445,22 @@ contract AgentCardRegistry is
         return agents[agentId].owner == msg.sender || agentOperators[agentId][msg.sender];
     }
 
+    /// @dev Part of every call that changes an agent's entry. The entry of a closed agent is final.
+    function _changeEntry(bytes32 agentId) internal {
+        require(!agentClosed[agentId], "Agent already closed");
+        agents[agentId].updatedAt = block.timestamp;
+        agentNonce[agentId]++;
+    }
+
     /**
      * @dev Deactivates an agent for its owner or an approved operator, whom the caller has checked.
      *
      * It moves no ether and can be repeated. However often it is called, and by whom, activateAgent undoes it.
-     * Only closeAgent ends an agent for good.
+     * Only closeAgent ends an agent for good. A closed agent can be deactivated too, which leaves its entry as
+     * it is.
      */
     function _deactivate(bytes32 agentId) internal {
+        if (!agentClosed[agentId]) _changeEntry(agentId);
         agents[agentId].active = false;
         agentWithdrawn[agentId] = true;
         emit AgentDeactivatedByHash(agentId, block.timestamp);
@@ -593,8 +615,13 @@ contract AgentCardRegistry is
 
     /**
      * @notice Set or revoke operator approval for an agent
-     * @dev Enables ERC-721/1155 style operator pattern
-     *      Operators can manage agents on behalf of owners
+     * @dev An operator can add and revoke keys, replace the KEM key, change the endpoint and the capabilities, and
+     *      deactivate and activate the agent, also after the owner has deactivated it. An operator can thus
+     *      replace all keys of the agent, and what it has changed stays after the approval is withdrawn.
+     *
+     *      An operator cannot approve operators, close the agent or receive ether.
+     *
+     *      Only the owner can call, at any time: also while the registry is paused and for a closed agent.
      *
      * @param agentId Agent identifier
      * @param operator Address to grant/revoke approval
@@ -628,13 +655,13 @@ contract AgentCardRegistry is
         return agentOperators[agentId][operator];
     }
 
-    // ============ KME Key Management ============
+    // ============ KEM Key Management ============
 
     /**
-     * @notice Get KME public key for an agent
+     * @notice Get KEM public key for an agent
      * @dev Returns the X25519 public key used for HPKE encryption
      * @param agentId Agent identifier
-     * @return KME public key (32 bytes X25519 key, or empty if not set)
+     * @return KEM public key (32 bytes X25519 key, or empty if not set)
      */
     function getKEMKey(bytes32 agentId)
         external
@@ -646,7 +673,7 @@ contract AgentCardRegistry is
     }
 
     /**
-     * @notice Update agent's KME public key
+     * @notice Update agent's KEM public key
      * @dev Allows key rotation for HPKE encryption
      *      Takes no proof for the new key; see _verifyKeyOwnership
      *
@@ -668,6 +695,8 @@ contract AgentCardRegistry is
         whenNotPaused
         nonReentrant
     {
+        _changeEntry(agentId);
+
         // Check the encoding; there is no proof to verify
         _verifyKeyOwnership(KeyType.X25519, newKEMKey, signature, "");
 
@@ -683,17 +712,20 @@ contract AgentCardRegistry is
             _listKey(agentId, KeyType.X25519, newKEMKey, signature);
         }
 
-        // Update KME key
+        // Update KEM key
         agents[agentId].kemPublicKey = newKEMKey;
-        agents[agentId].updatedAt = block.timestamp;
-        agentNonce[agentId]++;
 
         emit KEMKeyUpdated(agentId, newHash, block.timestamp);
     }
 
     // ============ Admin Functions ============
 
+    /**
+     * @notice Set the deposit that later commitments need
+     * @param newStake Amount in wei; 0 is allowed
+     */
     function setRegistrationStake(uint256 newStake) external onlyOwner {
+        emit RegistrationStakeUpdated(registrationStake, newStake);
         registrationStake = newStake;
     }
 
@@ -703,17 +735,24 @@ contract AgentCardRegistry is
      */
     function setActivationDelay(uint256 newDelay) external onlyOwner {
         require(newDelay <= MAX_ACTIVATION_DELAY, "Activation delay too long");
+        emit ActivationDelayUpdated(activationDelay, newDelay);
         activationDelay = newDelay;
     }
 
+    /**
+     * @notice Set the contract that checks later registrations
+     * @param newHook Address of the new hook; it must have code
+     */
     function setVerifyHook(address newHook) external onlyOwner {
-        require(newHook != address(0), "Invalid hook address");
+        require(newHook.code.length > 0, "Invalid hook address");
+        emit VerifyHookUpdated(address(verifyHook), newHook);
         verifyHook = AgentCardVerifyHook(newHook);
     }
 
     /**
-     * @notice Pause commitments, registrations, activations, agent updates and key changes
-     * @dev Deactivations, operator approvals and returns of deposits and stakes go on.
+     * @notice Pause commitments, registrations, activations, agent updates, new keys and changes of the KEM key
+     * @dev What makes an agent safer or returns ether goes on: revokeKey, deactivations, setApprovalForAgent,
+     *      closeAgent and withdrawDeposit.
      */
     function pause() external onlyOwner {
         _pause();
@@ -726,14 +765,13 @@ contract AgentCardRegistry is
     // ============ ERC-8004 Interface Implementation ============
 
     /**
-     * @notice ERC-8004 compliant agent registration
-     * @dev This is a simplified registration that bypasses commit-reveal
-     *      For production use with full security, use commitRegistration() + registerAgent()
-     *      This function is provided for ERC-8004 compatibility only
+     * @notice Always reverts; register with commitRegistration and registerAgentWithParams
+     * @dev Part of the ERC-8004 interface, which passes neither keys nor proofs. SAGE registers no agent without
+     *      them (chapter 06 section 4).
      *
-     * @param agentId DID identifier (e.g., "did:sage:ethereum:0x...")
-     * @param endpoint AgentCard URL or IPFS hash
-     * @return success Always reverts with instruction message
+     * @param agentId Not used
+     * @param endpoint Not used
+     * @return success Never returned
      */
     function registerAgent(
         string calldata agentId,
@@ -743,8 +781,6 @@ contract AgentCardRegistry is
         agentId;
         endpoint;
 
-        // ERC-8004 simplified registration bypasses commit-reveal security
-        // For production use: commitRegistration() → wait 1 min → registerAgent(params)
         revert("Use commitRegistration() for secure registration");
     }
 
@@ -849,14 +885,13 @@ contract AgentCardRegistry is
             agent.owner == msg.sender || agentOperators[agentIdHash][msg.sender],
             "Not authorized"
         );
+        _changeEntry(agentIdHash);
 
         // Store old endpoint for event
         string memory oldEndpoint = agent.endpoint;
 
         // Update endpoint
         agent.endpoint = newEndpoint;
-        agent.updatedAt = block.timestamp;
-        agentNonce[agentIdHash]++;
 
         emit AgentEndpointUpdated(agentId, oldEndpoint, newEndpoint);
         emit AgentUpdated(agentIdHash, block.timestamp);
@@ -899,4 +934,13 @@ contract AgentCardRegistry is
     // ============ Additional Events ============
 
     event AgentActivated(bytes32 indexed agentId, uint256 timestamp);
+
+    /// @notice Emitted when the owner of the registry sets the deposit of later commitments, in wei
+    event RegistrationStakeUpdated(uint256 oldStake, uint256 newStake);
+
+    /// @notice Emitted when the owner of the registry sets the activation delay of later registrations, in seconds
+    event ActivationDelayUpdated(uint256 oldDelay, uint256 newDelay);
+
+    /// @notice Emitted when the owner of the registry sets the contract that checks later registrations
+    event VerifyHookUpdated(address indexed oldHook, address indexed newHook);
 }
