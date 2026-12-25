@@ -108,7 +108,7 @@
     "hardhat": "^3.22.0",
     "hardhat-gas-reporter": "^2.3.0",
     "prettier": "^3.10.1",
-    "prettier-plugin-solidity": "^2.4.1",
+    "prettier-plugin-solidity": "^2.5.0",
     "solhint": "^6.2.4",
     "solhint-plugin-prettier": "^0.1.0",
     "solidity-coverage": "^0.8.16"
