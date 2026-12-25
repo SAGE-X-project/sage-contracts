@@ -25,7 +25,7 @@ import "@openzeppelin/contracts/access/Ownable2Step.sol";
  * - Time-locked activation
  * - ERC-8004 compliant interface (native implementation)
  *
- * @custom:security-contact security@sage.com
+ * @custom:security-contact https://github.com/SAGE-X-project/sage/security/advisories/new
  */
 contract AgentCardRegistry is
     AgentCardStorage,

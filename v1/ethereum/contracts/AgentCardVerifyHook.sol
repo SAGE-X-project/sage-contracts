@@ -15,7 +15,7 @@ import "@openzeppelin/contracts/access/Ownable2Step.sol";
  * entry of the owner the last check refuses nobody. The registry itself refuses used keys and limits the
  * commitments of an address per day. The owner of the registry can replace this contract with setVerifyHook.
  *
- * @custom:security-contact security@sage.com
+ * @custom:security-contact https://github.com/SAGE-X-project/sage/security/advisories/new
  */
 contract AgentCardVerifyHook is Ownable2Step {
     // ============ State Variables ============

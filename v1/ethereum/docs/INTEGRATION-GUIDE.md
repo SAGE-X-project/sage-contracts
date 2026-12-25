@@ -285,6 +285,11 @@ This is the only form that verifiers look up, and the registry refuses aliases o
 identifier consists of letters, digits, `-`, `.`, `_` and `~` in segments separated by single colons (chapter 06
 section 1). A DID with a fragment, such as `...#key-1`, is a DID URL and is refused.
 
+Check the lengths before the commitment. The registry stores longer values, but verifiers refuse a record with a name
+over 256 bytes, a description over 4 KiB, an endpoint over 2 KiB, more than 32 keys or capabilities over 16 KiB
+(chapter 06 section 3). The name and the description cannot be changed after the registration, and the DID and the keys
+of such an agent cannot be registered again.
+
 ```javascript
 const proofDigest = (did, publicKey) =>
   ethers.sha256(ethers.toUtf8Bytes(`SAGE-PoP:${did}:${ethers.hexlify(publicKey).slice(2)}`));

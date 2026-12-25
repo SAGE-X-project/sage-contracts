@@ -14,7 +14,7 @@ pragma solidity 0.8.20;
  * - Daily limit of commitments per account
  * - Public key reuse prevention
  *
- * @custom:security-contact security@sage.com
+ * @custom:security-contact https://github.com/SAGE-X-project/sage/security/advisories/new
  */
 abstract contract AgentCardStorage {
     // ============ Enums ============
