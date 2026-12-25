@@ -156,7 +156,10 @@ contract AgentCardRegistry is
         delete registrationCommitments[msg.sender];
         emit CommitmentRecorded(msg.sender, bytes32(0), block.timestamp);
 
-        if (deposit > 0) _payCaller(deposit);
+        if (deposit > 0) {
+            (bool success, ) = msg.sender.call{value: deposit}("");
+            require(success, "Stake return failed");
+        }
     }
 
     /**
@@ -403,7 +406,10 @@ contract AgentCardRegistry is
         emit AgentClosed(agentId, stake, block.timestamp);
 
         // An owner that is a contract may refuse calls, and without a stake there is nothing to pay
-        if (stake > 0) _payCaller(stake);
+        if (stake > 0) {
+            (bool success, ) = msg.sender.call{value: stake}("");
+            require(success, "Stake return failed");
+        }
     }
 
     // ============ View Functions ============
@@ -466,12 +472,6 @@ contract AgentCardRegistry is
         agents[agentId].active = false;
         agentWithdrawn[agentId] = true;
         emit AgentDeactivatedByHash(agentId, block.timestamp);
-    }
-
-    /// @dev Ether leaves the registry only here, and only to the account that paid it. Clear what is owed first.
-    function _payCaller(uint256 amount) internal {
-        (bool success, ) = msg.sender.call{value: amount}("");
-        require(success, "Stake return failed");
     }
 
     /// @dev Exists to keep registerAgentWithParams within the stack limit.
