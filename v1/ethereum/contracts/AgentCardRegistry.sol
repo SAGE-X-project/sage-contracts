@@ -18,7 +18,7 @@ import "@openzeppelin/contracts/access/Ownable2Step.sol";
  * - Multi-key support (ECDSA, Ed25519, X25519)
  * - Proof of possession for every signing key (SAGE 0.9.0-draft.1.1, chapter 06 section 4)
  * - Commit-reveal pattern (prevents front-running)
- * - Cross-chain replay protection for commitments and X25519 signatures (key proofs bind the DID only)
+ * - Cross-chain replay protection for commitments (key proofs bind the DID only)
  * - Rate limiting and anti-Sybil
  * - Emergency pause mechanism
  * - Stake requirement
@@ -36,6 +36,7 @@ contract AgentCardRegistry is
 {
     // ============ State Variables ============
 
+    /// @notice Checks a registration before it happens. The registry only asks it and records nothing in it.
     AgentCardVerifyHook public verifyHook;
 
     /// @notice Verifies Ed25519 key proofs. It is immutable, so the owner cannot replace the check.
@@ -46,7 +47,11 @@ contract AgentCardRegistry is
         0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D576E7357A4501DDFE92F46681B20A0;
 
     // Security parameters
+    /// @notice The deposit that a new commitment needs. A commitment made before a change stays valid with the
+    ///         deposit it was made with, and the registration does not ask for more.
     uint256 public registrationStake = 0.01 ether;
+    /// @notice The time from a registration to the first activation. The value at the registration applies, not
+    ///         the one at the commitment, and a later change leaves agentActivationTime as it is.
     uint256 public activationDelay = 1 hours;
     mapping(bytes32 => uint256) public agentActivationTime;
     mapping(bytes32 => uint256) public agentStakes;
@@ -64,11 +69,7 @@ contract AgentCardRegistry is
     // ============ Modifiers ============
 
     modifier onlyAgentOwner(bytes32 agentId) {
-        require(
-            agents[agentId].owner == msg.sender ||
-            agentOperators[agentId][msg.sender],
-            "Not agent owner"
-        );
+        require(_isOwnerOrOperator(agentId), "Not agent owner");
         _;
     }
 
@@ -91,7 +92,12 @@ contract AgentCardRegistry is
 
     /**
      * @notice Commit to agent registration (Phase 1)
-     * @dev Prevents front-running by hiding parameters
+     * @dev Prevents front-running by hiding parameters. The sender is public, so a DID that is made from the
+     *      address of the sender can be guessed from the commitment alone.
+     *
+     *      The ether sent is the deposit of the caller. It counts towards every later commitment of the caller,
+     *      also when the earlier one has expired, and the registration makes all of it the stake of the agent.
+     *      Until then withdrawDeposit returns it.
      * @param commitHash keccak256(abi.encode(did, keys, owner, salt, chainId))
      */
     function commitRegistration(bytes32 commitHash)
@@ -101,7 +107,10 @@ contract AgentCardRegistry is
         nonReentrant
     {
         require(commitHash != bytes32(0), "Invalid commit hash");
-        require(msg.value >= registrationStake, "Insufficient stake");
+
+        uint256 deposit = commitmentDeposits[msg.sender] + msg.value;
+        require(deposit >= registrationStake, "Insufficient stake");
+        commitmentDeposits[msg.sender] = deposit;
 
         // Check rate limiting
         uint256 currentDay = block.timestamp / 1 days;
@@ -123,6 +132,22 @@ contract AgentCardRegistry is
         });
 
         emit CommitmentRecorded(msg.sender, commitHash, block.timestamp);
+    }
+
+    /**
+     * @notice Get the deposit of the caller back and end the commitment of the caller
+     * @dev Works at any time before the registration, also after the commitment has expired and while the
+     *      registry is paused.
+     */
+    function withdrawDeposit() external nonReentrant {
+        uint256 deposit = commitmentDeposits[msg.sender];
+        require(deposit > 0, "No deposit");
+
+        delete commitmentDeposits[msg.sender];
+        delete registrationCommitments[msg.sender];
+        emit CommitmentRecorded(msg.sender, bytes32(0), block.timestamp);
+
+        _payCaller(deposit);
     }
 
     /**
@@ -179,11 +204,8 @@ contract AgentCardRegistry is
         bytes memory kemKey = new bytes(0);  // X25519 KEM public key; stays empty when none is supplied
 
         for (uint256 i = 0; i < params.keys.length; i++) {
-            bytes32 keyHash = keccak256(params.keys[i]);
-            keyHashes[i] = keyHash;
-
             // Check key reuse
-            require(!publicKeyUsed[keyHash], "Public key already used");
+            require(_isUnusedKey(agentId, keccak256(params.keys[i])), "Public key already used");
 
             // Verify key ownership
             _verifyRegistrationKey(params, i);
@@ -194,7 +216,7 @@ contract AgentCardRegistry is
                 kemKey = params.keys[i];
             }
 
-            _storeKey(agentId, keyHash, params.keyTypes[i], params.keys[i], params.signatures[i]);
+            keyHashes[i] = _storeKey(agentId, params.keyTypes[i], params.keys[i], params.signatures[i]);
         }
 
         // 6. Store agent metadata
@@ -216,8 +238,9 @@ contract AgentCardRegistry is
         didToAgentId[params.did] = agentId;
         ownerToAgents[msg.sender].push(agentId);
 
-        // 7. Store stake and set activation time
-        agentStakes[agentId] = registrationStake;
+        // 7. Move the deposit to the agent and set activation time
+        agentStakes[agentId] = commitmentDeposits[msg.sender];
+        delete commitmentDeposits[msg.sender];
         agentActivationTime[agentId] = block.timestamp + activationDelay;
 
         // 8. Initialize reputation
@@ -232,7 +255,7 @@ contract AgentCardRegistry is
 
         // Emit KME key update if X25519 key was provided
         if (kemKey.length > 0) {
-            emit KEMKeyUpdated(agentId, keccak256(kemKey), block.timestamp);
+            emit KEMKeyUpdated(agentId, _keyHash(agentId, KeyType.X25519, keccak256(kemKey)), block.timestamp);
         }
 
         return agentId;
@@ -240,12 +263,17 @@ contract AgentCardRegistry is
 
     /**
      * @notice Activate agent after time lock expires
-     * @dev Anyone can call this after activation delay
+     * @dev Anyone can call this for the first activation, which only completes the registration. Once the owner
+     *      or an approved operator has deactivated the agent, even during the delay, only they can activate it,
+     *      because an inactive agent must not be trusted (chapter 06 section 3). Nobody can activate a closed
+     *      agent; see closeAgent.
      * @param agentId The agent identifier
      */
-    function activateAgent(bytes32 agentId) external nonReentrant {
+    function activateAgent(bytes32 agentId) external whenNotPaused nonReentrant {
         require(agents[agentId].owner != address(0), "Agent not found");
         require(!agents[agentId].active, "Already active");
+        require(!agentClosed[agentId], "Agent already closed");
+        require(!agentWithdrawn[agentId] || _isOwnerOrOperator(agentId), "Not agent owner");
         require(
             block.timestamp >= agentActivationTime[agentId],
             "Activation delay not passed"
@@ -283,7 +311,7 @@ contract AgentCardRegistry is
      * @dev Reverts when the key is not listed by this agent. Revoking the current KEM key also clears
      *      kemPublicKey, so that a revoked key is never offered for encryption.
      * @param agentId Agent identifier
-     * @param keyHash Hash of key to revoke
+     * @param keyHash Identifier of the key to revoke, as in the agent's keyHashes
      */
     function revokeKey(bytes32 agentId, bytes32 keyHash)
         external
@@ -296,7 +324,7 @@ contract AgentCardRegistry is
         _unlistKey(agentId, keyHash);
 
         bytes memory kemKey = agents[agentId].kemPublicKey;
-        if (kemKey.length > 0 && keccak256(kemKey) == keyHash) {
+        if (kemKey.length > 0 && _keyHash(agentId, KeyType.X25519, keccak256(kemKey)) == keyHash) {
             delete agents[agentId].kemPublicKey;
         }
     }
@@ -328,6 +356,7 @@ contract AgentCardRegistry is
 
     /**
      * @notice Deactivate agent by hash
+     * @dev See _deactivate. Works while the registry is paused.
      * @param agentId Agent identifier (bytes32 hash)
      */
     function deactivateAgentByHash(bytes32 agentId)
@@ -335,19 +364,31 @@ contract AgentCardRegistry is
         onlyAgentOwner(agentId)
         nonReentrant
     {
-        agents[agentId].active = false;
+        _deactivate(agentId);
+    }
 
-        // Return stake after 30 days
-        if (block.timestamp >= agents[agentId].registeredAt + 30 days) {
-            uint256 stake = agentStakes[agentId];
-            if (stake > 0) {
-                agentStakes[agentId] = 0;
-                (bool success, ) = msg.sender.call{value: stake}("");
-                require(success, "Stake return failed");
-            }
-        }
+    /**
+     * @notice Close an inactive agent for good and get its stake back
+     * @dev This cannot be undone: nobody can activate the agent again, and its DID and signing keys stay used,
+     *      so they cannot be registered again. Only the owner can call, not an operator, 30 days or more after
+     *      the registration. Deactivate the agent first: until then anyone may complete its first activation.
+     *      Works while the registry is paused.
+     * @param agentId Agent identifier (bytes32 hash)
+     */
+    function closeAgent(bytes32 agentId) external nonReentrant {
+        AgentMetadata storage agent = agents[agentId];
+        require(agent.owner == msg.sender, "Not agent owner");
+        require(!agent.active, "Agent is active");
+        require(!agentClosed[agentId], "Agent already closed");
+        require(block.timestamp >= agent.registeredAt + STAKE_LOCK_PERIOD, "Stake still locked");
 
-        emit AgentDeactivatedByHash(agentId, block.timestamp);
+        uint256 stake = agentStakes[agentId];
+        agentClosed[agentId] = true;
+        delete agentStakes[agentId];
+        emit AgentClosed(agentId, stake, block.timestamp);
+
+        // An owner that is a contract may refuse calls, and without a stake there is nothing to pay
+        if (stake > 0) _payCaller(stake);
     }
 
     // ============ View Functions ============
@@ -387,6 +428,28 @@ contract AgentCardRegistry is
 
     // ============ Internal Functions ============
 
+    function _isOwnerOrOperator(bytes32 agentId) internal view returns (bool) {
+        return agents[agentId].owner == msg.sender || agentOperators[agentId][msg.sender];
+    }
+
+    /**
+     * @dev Deactivates an agent for its owner or an approved operator, whom the caller has checked.
+     *
+     * It moves no ether and can be repeated. However often it is called, and by whom, activateAgent undoes it.
+     * Only closeAgent ends an agent for good.
+     */
+    function _deactivate(bytes32 agentId) internal {
+        agents[agentId].active = false;
+        agentWithdrawn[agentId] = true;
+        emit AgentDeactivatedByHash(agentId, block.timestamp);
+    }
+
+    /// @dev Ether leaves the registry only here, and only to the account that paid it. Clear what is owed first.
+    function _payCaller(uint256 amount) internal {
+        (bool success, ) = msg.sender.call{value: amount}("");
+        require(success, "Stake return failed");
+    }
+
     /// @dev Exists to keep registerAgentWithParams within the stack limit.
     function _verifyRegistrationKey(RegistrationParams calldata params, uint256 i) internal view {
         _verifyKeyOwnership(params.keyTypes[i], params.keys[i], params.signatures[i], params.did);
@@ -399,10 +462,11 @@ contract AgentCardRegistry is
      *   with v in {0, 1} and a low s. The one accepted key encoding also keeps the aliases of one key (33 and
      *   64 bytes) from being listed separately.
      * - Ed25519: the 32-byte key and a 64-byte signature over the proof digest, verified on chain.
-     * - X25519: the 32-byte key and an EIP-191 signature of the sender. The specification defines no proof of
-     *   possession for key agreement keys; this binds the key to the account that lists it.
+     * - X25519: the 32-byte key and an empty signature. The specification defines no proof for a key that only
+     *   agrees on keys, so the registry takes none, and nobody can mistake other bytes for one.
      *
-     * For the signing keys the consent of the owner is the transaction itself (msg.sender).
+     * The consent of the owner to every key is the transaction itself: a registration is bound to msg.sender by
+     * the commitment, and later changes need the owner or an approved operator.
      */
     function _verifyKeyOwnership(
         KeyType keyType,
@@ -434,24 +498,8 @@ contract AgentCardRegistry is
                 "Invalid Ed25519 key proof"
             );
         } else {
-            // This does not prove possession of the X25519 private key: the sender can sign for any key
             require(keyData.length == 32, "Invalid X25519 key length");
-            require(signature.length == 65, "X25519 requires ECDSA signature for ownership proof");
-
-            bytes32 messageHash = keccak256(abi.encodePacked(
-                "SAGE X25519 Ownership:",
-                keyData,  // X25519 public key being registered
-                block.chainid,
-                address(this),
-                msg.sender
-            ));
-            bytes32 ethSignedHash = keccak256(abi.encodePacked(
-                "\x19Ethereum Signed Message:\n32",
-                messageHash
-            ));
-
-            address recovered = _recoverSigner(ethSignedHash, signature);
-            require(recovered == msg.sender, "Invalid X25519 ownership proof");
+            require(signature.length == 0, "X25519 key takes no proof");
         }
     }
 
@@ -467,26 +515,44 @@ contract AgentCardRegistry is
         return sha256(abi.encodePacked("SAGE-PoP:", did, ":", hexKey));
     }
 
+    /**
+     * @dev Identifier of a key in keyHashes, agentKeys and publicKeyUsed; `dataHash` is keccak256(keyData).
+     *
+     * A signing key has a proof of possession, so it gets one entry in the whole registry. For an X25519 key the
+     * specification defines no proof: anyone can list the public key of somebody else. The identifier therefore
+     * includes the agent, so that such an entry neither blocks nor changes an entry of another agent. The two
+     * forms cannot meet, because they hash inputs of different lengths (65 or 32 bytes, and 64 bytes).
+     */
+    function _keyHash(bytes32 agentId, KeyType keyType, bytes32 dataHash) internal pure returns (bytes32) {
+        return keyType == KeyType.X25519 ? keccak256(abi.encode(agentId, dataHash)) : dataHash;
+    }
+
+    /**
+     * @dev True when the key is neither a signing key of any agent nor an X25519 key of this agent, listed or
+     *      revoked. One 32-byte value thus never has two key types in one agent.
+     */
+    function _isUnusedKey(bytes32 agentId, bytes32 dataHash) internal view returns (bool) {
+        return !publicKeyUsed[dataHash] && !publicKeyUsed[_keyHash(agentId, KeyType.X25519, dataHash)];
+    }
+
     /// @dev Appends a verified key to the agent's list.
     function _listKey(bytes32 agentId, KeyType keyType, bytes calldata keyData, bytes calldata signature) internal {
         bytes32[] storage keys = agents[agentId].keyHashes;
         require(keys.length < MAX_KEYS_PER_AGENT, "Max keys reached");
 
-        bytes32 keyHash = keccak256(keyData);
-        require(!publicKeyUsed[keyHash], "Key already used");
+        require(_isUnusedKey(agentId, keccak256(keyData)), "Key already used");
 
-        keys.push(keyHash);
-        _storeKey(agentId, keyHash, keyType, keyData, signature);
+        keys.push(_storeKey(agentId, keyType, keyData, signature));
     }
 
-    /// @dev Records a key that the caller has verified and listed.
+    /// @dev Records a key that the caller has verified and lists, and returns its identifier.
     function _storeKey(
         bytes32 agentId,
-        bytes32 keyHash,
         KeyType keyType,
         bytes calldata keyData,
         bytes calldata signature
-    ) internal {
+    ) internal returns (bytes32 keyHash) {
+        keyHash = _keyHash(agentId, keyType, keccak256(keyData));
         publicKeyUsed[keyHash] = true;
         agentKeys[keyHash] = AgentKey({
             keyType: keyType,
@@ -521,32 +587,6 @@ contract AgentCardRegistry is
     function _indexOfKey(bytes32[] storage keys, bytes32 keyHash) internal view returns (uint256 index) {
         uint256 length = keys.length;
         while (index < length && keys[index] != keyHash) index++;
-    }
-
-    function _recoverSigner(bytes32 ethSignedHash, bytes memory signature)
-        internal
-        pure
-        returns (address)
-    {
-        require(signature.length == 65, "Invalid signature length");
-
-        bytes32 r;
-        bytes32 s;
-        uint8 v;
-
-        assembly {
-            r := mload(add(signature, 32))
-            s := mload(add(signature, 64))
-            v := byte(0, mload(add(signature, 96)))
-        }
-
-        if (v < 27) {
-            v += 27;
-        }
-
-        require(v == 27 || v == 28, "Invalid signature 'v' value");
-
-        return ecrecover(ethSignedHash, v, r, s);
     }
 
     // ============ Operator Management ============
@@ -608,7 +648,7 @@ contract AgentCardRegistry is
     /**
      * @notice Update agent's KME public key
      * @dev Allows key rotation for HPKE encryption
-     *      Requires an EIP-191 signature of the sender over the new key; see _verifyKeyOwnership
+     *      Takes no proof for the new key; see _verifyKeyOwnership
      *
      *      kemPublicKey always names a key that the agent lists: a key that is not listed yet is added to the
      *      list, and the key that kemPublicKey named before is removed from the list and marked as revoked.
@@ -616,7 +656,7 @@ contract AgentCardRegistry is
      *      keys that were listed with addKey stay listed; revoke them separately.
      * @param agentId Agent identifier
      * @param newKEMKey New X25519 public key (32 bytes)
-     * @param signature EIP-191 signature of the sender over newKEMKey
+     * @param signature Must be empty
      */
     function updateKEMKey(
         bytes32 agentId,
@@ -628,23 +668,19 @@ contract AgentCardRegistry is
         whenNotPaused
         nonReentrant
     {
-        require(newKEMKey.length == 32, "Invalid X25519 key length");
-        require(signature.length == 65, "Invalid signature length");
-
-        // Verify X25519 key ownership
+        // Check the encoding; there is no proof to verify
         _verifyKeyOwnership(KeyType.X25519, newKEMKey, signature, "");
 
-        bytes32 newHash = keccak256(newKEMKey);
+        bytes32 newHash = _keyHash(agentId, KeyType.X25519, keccak256(newKEMKey));
         bytes memory oldKey = agents[agentId].kemPublicKey;
-        if (oldKey.length > 0 && keccak256(oldKey) != newHash) {
-            _unlistKey(agentId, keccak256(oldKey));
+        bytes32 oldHash = _keyHash(agentId, KeyType.X25519, keccak256(oldKey));
+        if (oldKey.length > 0 && oldHash != newHash) {
+            _unlistKey(agentId, oldHash);
         }
 
         bytes32[] storage keys = agents[agentId].keyHashes;
         if (_indexOfKey(keys, newHash) == keys.length) {
             _listKey(agentId, KeyType.X25519, newKEMKey, signature);
-        } else {
-            require(agentKeys[newHash].keyType == KeyType.X25519, "Not an X25519 key");
         }
 
         // Update KME key
@@ -661,7 +697,12 @@ contract AgentCardRegistry is
         registrationStake = newStake;
     }
 
+    /**
+     * @notice Set the activation delay of later registrations, at most 7 days
+     * @param newDelay Delay in seconds
+     */
     function setActivationDelay(uint256 newDelay) external onlyOwner {
+        require(newDelay <= MAX_ACTIVATION_DELAY, "Activation delay too long");
         activationDelay = newDelay;
     }
 
@@ -670,6 +711,10 @@ contract AgentCardRegistry is
         verifyHook = AgentCardVerifyHook(newHook);
     }
 
+    /**
+     * @notice Pause commitments, registrations, activations, agent updates and key changes
+     * @dev Deactivations, operator approvals and returns of deposits and stakes go on.
+     */
     function pause() external onlyOwner {
         _pause();
     }
@@ -821,7 +866,7 @@ contract AgentCardRegistry is
 
     /**
      * @notice Deactivate an agent (ERC-8004 compliant)
-     * @dev Only callable by agent owner or approved operator
+     * @dev Only callable by agent owner or approved operator; see _deactivate. Works while the registry is paused.
      *
      * @param agentId The DID of the agent to deactivate
      * @return success True if deactivation successful
@@ -845,20 +890,7 @@ contract AgentCardRegistry is
             "Not authorized"
         );
 
-        // Deactivate
-        agent.active = false;
-
-        // Return stake after 30 days
-        if (block.timestamp >= agent.registeredAt + 30 days) {
-            uint256 stake = agentStakes[agentIdHash];
-            if (stake > 0) {
-                agentStakes[agentIdHash] = 0;
-                (bool sent, ) = msg.sender.call{value: stake}("");
-                require(sent, "Stake return failed");
-            }
-        }
-
-        emit AgentDeactivatedByHash(agentIdHash, block.timestamp);
+        _deactivate(agentIdHash);
         emit AgentDeactivated(agentId, msg.sender);
 
         return true;

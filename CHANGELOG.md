@@ -11,6 +11,31 @@
   clears a revoked KEM key; the other keys keep their order. `updateKEMKey`
   lists the new key and revokes the one it replaces. Not deployed yet; see
   `v1/docs/DEPLOYMENTS.md`.
+- **Breaking (v1):** after a deactivation only the owner of an agent or an
+  approved operator may activate it, and `activateAgent` stops while the
+  registry is paused. `setActivationDelay` accepts at most 7 days. Not deployed
+  yet.
+- **Breaking (v1):** the ether sent with `commitRegistration` is the deposit of
+  the account. It counts towards its later commitments, and all of it becomes
+  the stake of the agent, whatever `registrationStake` is by then. The new
+  `withdrawDeposit()` ends the commitment and returns the deposit, and
+  `commitmentDeposits(address)` returns the amount. Not deployed yet.
+- **Breaking (v1):** a deactivation no longer returns the stake. It only sets the
+  agent inactive, can be repeated and can be undone. The new
+  `closeAgent(bytes32)` ends an inactive agent for good and returns the stake to
+  the owner, 30 days or more after the registration; it emits `AgentClosed`, and
+  `agentClosed(bytes32)` tells whether an agent is closed. `closeAgent`,
+  `withdrawDeposit` and deactivations work while the registry is paused. Not
+  deployed yet.
+- **Breaking (v1):** X25519 keys take no proof, as chapter 06 section 4 defines:
+  `registerAgentWithParams`, `addKey` and `updateKEMKey` accept only an empty
+  `signature` for them. The identifier (`keyHash`) of an X25519 key includes the
+  agent, so several agents can list the same key. Not deployed yet.
+- **Breaking (v1):** `AgentCardVerifyHook` accepts a DID in its canonical form
+  only, `did:sage:ethereum:` and an identifier in the grammar of chapter 06
+  section 1, with at most 256 bytes. Only the owner of the hook can call
+  `markKeyUsed`; the registry does not call it. The ABI of the hook does not
+  change. Not deployed yet.
 - Added `v1/abi/Ed25519Verifier.json`, and vendored the Ed25519 part of Smooth
   CryptoLib at `d714e98` in `v1/ethereum/contracts/vendor/scl`.
 - Reorganised the repository by spec version. `v1/` (0.9.0-draft.1) holds the

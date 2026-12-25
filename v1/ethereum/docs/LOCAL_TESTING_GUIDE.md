@@ -62,7 +62,7 @@ npx hardhat run scripts/deploy-local.js --network localhost
 배포되는 컨트랙트:
 - **AgentCardRegistry**: Multi-key 지원 및 ERC-8004 네이티브 구현
 - **AgentCardStorage**: 분리된 스토리지 레이어
-- **AgentCardVerifyHook**: DID 검증, rate limiting, blacklist 기능
+- **AgentCardVerifyHook**: DID 형식과 문법 검증, blacklist, hook 소유자가 남긴 키 기록 확인
 - **Ed25519Verifier**: Ed25519 키 증명 검증 (레지스트리 생성자 인자)
 - **ERC8004ValidationRegistry**: Task 검증 레지스트리
 - **ERC8004ReputationRegistryV2**: Reputation 관리
@@ -150,12 +150,8 @@ const ed25519Proof = ethers.hexlify(
   crypto.sign(null, ethers.getBytes(proofDigest(keys[1])), ed25519Pair.privateKey)
 );
 
-// X25519 키는 서명할 수 없으므로 소유자 계정이 EIP-191로 서명한다.
-const x25519Message = ethers.solidityPackedKeccak256(
-  ["string", "bytes", "uint256", "address", "address"],
-  ["SAGE X25519 Ownership:", keys[2], network.chainId, registryAddress, owner.address]
-);
-const x25519Proof = await owner.signMessage(ethers.getBytes(x25519Message));
+// X25519 키에는 증명이 없으므로 빈 값을 넣는다. 다른 값을 넣으면 등록을 거부한다.
+const x25519Proof = "0x";
 
 // 6. Registration params 준비
 const params = {
@@ -179,6 +175,14 @@ setTimeout(async () => {
   await registry.activateAgent(agentId);
 }, 3600000);
 ```
+
+첫 활성화는 누구나 할 수 있다. 에이전트를 한 번이라도 비활성화한 뒤에는 소유자와 승인된 operator만 다시
+활성화할 수 있다. 레지스트리가 일시 중지된 동안에는 아무도 활성화할 수 없고, 비활성화는 할 수 있다.
+
+commit에 보낸 ETH는 등록할 때 에이전트의 stake가 된다. 등록하지 않을 때는 `withdrawDeposit()`을 호출해 돌려받는다.
+비활성화는 ETH를 옮기지 않고, 여러 번 호출해도 되며, `activateAgent`로 되돌릴 수 있다. 등록한 뒤에 stake를 돌려받으려면
+소유자가 비활성 에이전트에 `closeAgent(agentId)`를 호출한다. 등록일부터 30일이 지나야 한다. 닫은 에이전트는 다시
+활성화할 수 없고, 그 DID와 서명 키도 다시 등록할 수 없다.
 
 ##  Testing Features
 
@@ -239,13 +243,15 @@ lsof -ti:8545 | xargs kill -9
 ##  Gas Usage
 
 대략적인 가스 사용량 (AgentCard):
-- Commit Registration: ~50,000 gas
-- Register Agent (3 keys): ~450,000-650,000 gas
-- Activate Agent: ~50,000 gas
-- Add Key: ~100,000 gas
-- Revoke Key: ~70,000 gas
-- Update Agent: ~80,000 gas
-- Deactivate Agent: ~50,000 gas
+- Commit Registration: ~144,000 gas (계정의 첫 commit), 등록 전에 ETH 없이 다시 commit하면 ~53,000 gas
+- Withdraw Deposit: ~42,000 gas
+- Register Agent (3 keys): ~1,789,000 gas (secp256k1, Ed25519, X25519 키 하나씩)
+- Activate Agent: ~59,000 gas
+- Add Key: ~353,000 gas (secp256k1), ~824,000 gas (Ed25519)
+- Revoke Key: ~54,000 gas
+- Update Agent: ~53,000 gas
+- Deactivate Agent: ~51,000 gas
+- Close Agent: ~62,000 gas
 
 ##  Monitoring
 

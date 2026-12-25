@@ -36,12 +36,12 @@ npm run deploy:all
 
  [1/8] Deploying SimpleMultiSig...
     Address: 0x5FbDB2315678afecb367f032d93F642f64180aa3
-    Gas: 653000
+    Gas: 1354390
     Block: 1
 
  [2/8] Deploying TEEKeyRegistry...
     Address: 0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512
-    Gas: 2800000
+    Gas: 2945663
     Block: 2
 
  [PHASE 2] Deploying ERC-8004 Registries
@@ -49,17 +49,18 @@ npm run deploy:all
 
  [3/8] Deploying ERC8004IdentityRegistry...
     Address: 0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0
-    Gas: 750000
+    Gas: 1081410
     Block: 3
 
- [4/8] Deploying ERC8004ReputationRegistry...
+ [4/8] Deploying ERC8004ValidationRegistry...
+    Constructor args: minStake=0.01 ETH, minValidators=3, consensusThreshold=66%
     Address: 0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9
-    Gas: 1200000
+    Gas: 2204659
     Block: 4
 
- [5/8] Deploying ERC8004ValidationRegistry...
+ [5/8] Deploying ERC8004ReputationRegistry...
     Address: 0xDc64a140Aa3E981100a9becA4E685f962f0cF6C9
-    Gas: 2400000
+    Gas: 1062946
     Block: 5
 
  [PHASE 3] Deploying AgentCard System
@@ -67,7 +68,7 @@ npm run deploy:all
 
  [6/8] Deploying AgentCardVerifyHook...
     Address: 0x5FC8d32690cc91D4c39d9d3abcBD16989F875707
-    Gas: 450000
+    Gas: 899225
     Block: 6
 
  [7/8] Deploying Ed25519Verifier...
@@ -77,7 +78,7 @@ npm run deploy:all
 
  [8/8] Deploying AgentCardRegistry...
     Address: 0xa513E6E4b8f2a923D98304ec87F64353C4D5C853
-    Gas: 5124109
+    Gas: 5101827
     Block: 8
 
 ================================================================================
@@ -90,15 +91,15 @@ npm run deploy:all
 
  ERC-8004 Registries:
    IdentityRegistry:            0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0
-   ReputationRegistry:          0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9
-   ValidationRegistry:          0xDc64a140Aa3E981100a9becA4E685f962f0cF6C9
+   ReputationRegistry:          0xDc64a140Aa3E981100a9becA4E685f962f0cF6C9
+   ValidationRegistry:          0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9
 
  AgentCard System:
    AgentCardRegistry:           0xa513E6E4b8f2a923D98304ec87F64353C4D5C853
    AgentCardVerifyHook:         0x5FC8d32690cc91D4c39d9d3abcBD16989F875707
    Ed25519Verifier:             0x0165878A594ca255338adfa4d48449f69242Eb8F
 
- Total Gas Used:                16669811
+ Total Gas Used:                16702454
 
  Deployment Files:
    Timestamped: deployments/localhost-complete-1234567890.json
@@ -309,7 +310,7 @@ const IdentityRegistry = await ethers.getContractAt(
 );
 
 // 상호작용
-const agentDID = "did:sage:test:123";
+const agentDID = "did:sage:ethereum:test-123";
 const tx = await IdentityRegistry.registerAgent(
   agentDID,
   "0x04" + "ab".repeat(64),

@@ -207,19 +207,55 @@ async function commitAgentRegistration(
     )
   );
 
-  // Submit commitment with stake (0.01 ETH)
-  const stake = ethers.parseEther("0.01");
+  // Submit commitment with the deposit that becomes the stake (0.01 ETH by default)
+  const stake = await agentCardRegistry.registrationStake();
   const tx = await agentCardRegistry.commitRegistration(commitHash, {
     value: stake,
   });
   await tx.wait();
 
-  console.log("Commitment submitted with 0.01 ETH stake");
+  console.log(`Commitment submitted with ${ethers.formatEther(stake)} ETH`);
   console.log("Wait 60 seconds before revealing...");
 
   // Store salt for reveal phase
   return { salt, commitHash };
 }
+```
+
+The ether is the deposit of the account until the reveal, which makes all of it the stake of the agent. An account has
+one commitment at a time, and a new one replaces the earlier one. The ether paid before counts towards it, so commit
+again with no ether, or with the difference if `registrationStake` was raised. Ether sent beyond that is not lost; it
+adds to the stake, which stays in the registry for 30 days or more. `commitmentDeposits(account)` returns the deposit.
+
+**What the commitment hides.** The commitment shows the account and a hash, not the DID or the keys. A DID that is made
+from the address of the account, which is the convention of chapter 06 section 1, can be guessed from the account that
+commits, and another account can register it first. If that matters, use an identifier that does not follow from the
+account. In both cases nobody may infer the owner from the identifier; `getAgentByDID(did).owner` names it.
+
+**When a registration did not happen.** What to do depends on whether the transaction with `registerAgentWithParams`
+was sent:
+
+- It was sent and failed, for example because it came too early, too late or while the registry was paused. Its DID, its
+  keys and its proofs are public now, and another account can register them. Use a new DID, new keys and a new salt.
+- It was not sent, for example because the commitment expired before the reveal, or because the library stopped when the
+  gas estimate failed. Then the DID and the keys were not published, and committing again with the same ones is safe. Use
+  a new salt. (The node that made the estimate has seen the data. Use a node that you trust.)
+
+The deposit counts towards the new commitment in both cases.
+
+**Settings that change in between.** The owner of the registry can change two settings while a commitment is open:
+
+| Setting | What applies to a commitment that was made before the change |
+|---|---|
+| `registrationStake` | The amount at the commitment. The reveal does not ask for more and returns nothing. A new commitment needs the new amount |
+| `activationDelay` | The value at the reveal, at most 7 days. `agentActivationTime(agentId)` is fixed from then on |
+
+To give up a commitment, also an expired one, withdraw the deposit. This returns all of it to the account that paid it,
+ends the commitment, and works while the registry is paused. Without a deposit the call reverts with "No deposit". An
+account that is a contract must accept ether for it:
+
+```javascript
+await (await agentCardRegistry.withdrawDeposit()).wait();
 ```
 
 ### Step 3: Wait and Reveal
@@ -230,11 +266,16 @@ Each key needs a proof, in the order of `keys`:
 |---|---|
 | ECDSA (0) | 65 bytes `r \|\| s \|\| v` over the proof digest, made with the key itself; `v` is 0 or 1 and `s` is low |
 | Ed25519 (1) | 64-byte signature over the 32-byte proof digest, made with the key itself |
-| X25519 (2) | EIP-191 signature of the account that sends the transaction |
+| X25519 (2) | None: pass `0x`. Any other value is refused |
 
 The proof digest is `SHA-256("SAGE-PoP:" || DID || ":" || hex(public key))` with lower-case hex and the DID
 exactly as it is registered (SAGE 0.9.0-draft.1.1, chapter 06 section 4). `addKey` needs the same proofs, and
-`updateKEMKey` needs the X25519 one.
+`updateKEMKey` takes `0x`.
+
+Register the DID in its canonical form, `did:sage:ethereum:` followed by the identifier, with at most 256 bytes in all.
+This is the only form that verifiers look up, and the registry refuses aliases of the chain such as `did:sage:eth:`. The
+identifier consists of letters, digits, `-`, `.`, `_` and `~` in segments separated by single colons (chapter 06
+section 1). A DID with a fragment, such as `...#key-1`, is a DID URL and is refused.
 
 ```javascript
 const proofDigest = (did, publicKey) =>
@@ -248,14 +289,6 @@ function proveEcdsa(did, signingKey) {
 function proveEd25519(did, pair) {
   const digest = ethers.getBytes(proofDigest(did, rawPublicKey(pair)));
   return ethers.hexlify(crypto.sign(null, digest, pair.privateKey));
-}
-
-async function proveX25519(owner, publicKey, chainId, registryAddress) {
-  const message = ethers.solidityPackedKeccak256(
-    ["string", "bytes", "uint256", "address", "address"],
-    ["SAGE X25519 Ownership:", publicKey, chainId, registryAddress, owner.address]
-  );
-  return owner.signMessage(ethers.getBytes(message));
 }
 
 async function revealAgentRegistration(
@@ -272,12 +305,10 @@ async function revealAgentRegistration(
   // Prepare registration data
   const { did, name, description, endpoint, capabilities } = agentDetails;
 
-  const { chainId } = await owner.provider.getNetwork();
-  const registryAddress = await agentCardRegistry.getAddress();
   const signatures = [
     proveEcdsa(did, ecdsaKey),
     proveEd25519(did, ed25519Pair),
-    await proveX25519(owner, x25519PublicKey, chainId, registryAddress),
+    "0x", // X25519 keys have no proof
   ];
 
   // Create RegistrationParams struct
@@ -325,6 +356,71 @@ async function activateAgent(agentCardRegistry, agentId) {
   console.log("Agent is now live and can accept tasks");
 }
 ```
+
+Anyone can send this transaction for the first activation. After `deactivateAgent` or `deactivateAgentByHash`, also
+when it was called before the first activation, only the owner or an approved operator can activate the agent again.
+While the registry is paused, nobody can activate an agent. Nobody can activate a closed agent; see step 5.
+
+### Step 5: Deactivate or Close the Agent
+
+**Deactivate** to stop an agent for a while. The owner or an approved operator can call `deactivateAgentByHash(agentId)`
+or `deactivateAgent(did)` at any time, also while the registry is paused. Both follow the same rules: they only set the
+agent inactive, move no ether and can be repeated, and `activateAgent` undoes them.
+
+**Close** to end an agent for good. Only the owner can call `closeAgent(agentId)`, not an operator, also while the
+registry is paused. The agent must be inactive, and 30 days must have passed since its registration. The call returns
+the stake, exactly what the registration of this agent paid, and cannot be undone: nobody can activate the agent again,
+and its DID and signing keys cannot be registered again. An agent that was registered without a stake can be closed as
+well.
+
+```javascript
+async function retireAgent(agentCardRegistry, agentId, provider) {
+  const { registeredAt } = await agentCardRegistry.getAgent(agentId);
+  const { timestamp } = await provider.getBlock("latest");
+  await (await agentCardRegistry.deactivateAgentByHash(agentId)).wait();
+
+  if (BigInt(timestamp) < registeredAt + BigInt(30 * 24 * 3600)) {
+    throw new Error("The agent is inactive; it can be closed 30 days after the registration");
+  }
+  await (await agentCardRegistry.closeAgent(agentId)).wait(); // final, returns the stake
+}
+```
+
+Deactivate before you close, also when the agent was never activated, because anyone can complete the first activation
+until then. `closeAgent` reverts with "Not agent owner", "Agent is active", "Agent already closed" or "Stake still
+locked". An owner that is a contract must accept ether; otherwise closing reverts and the agent stays inactive.
+`agentClosed(agentId)` tells whether an agent is closed.
+
+### Operators
+
+`setApprovalForAgent(agentId, operator, true)` lets another account manage the agent. An operator can add and revoke
+keys, change the endpoint and the capabilities, and deactivate and activate the agent, also after the owner has
+deactivated it. An operator can therefore replace all keys of the agent until the approval is withdrawn, and the change
+stays after the withdrawal. An operator cannot approve other operators, close the agent or receive ether.
+
+Approve only accounts that you trust with the identity of the agent. To stop an operator, withdraw the approval first
+and then deactivate the agent if necessary. Both work while the registry is paused.
+
+### A New Registry Starts Empty
+
+The registry cannot be upgraded. A new deployment knows no agent, DID, key, approval, deposit or stake of an earlier
+one, and every owner registers again. What stands in an earlier registry is public, and nothing reserves it in a new one,
+so register there with a new DID and new keys, as after a registration that was sent and failed. A verifier uses exactly
+one registry (chapter 06 section 2).
+
+### Key Identifiers
+
+`getAgent(agentId).keyHashes` lists the identifiers of the agent's keys, in the order in which verifiers select them.
+Pass an identifier to `getKey` or `revokeKey`. The key events carry the same value.
+
+| Key type | Identifier |
+|---|---|
+| ECDSA (0), Ed25519 (1) | `keccak256(keyData)` |
+| X25519 (2) | `keccak256(abi.encode(agentId, keccak256(keyData)))` |
+
+A signing key has a proof and can be listed only once in the registry. An X25519 key has no proof, so several agents
+can list the same one, each with an entry of its own. To find the key for encryption, resolve the DID of the agent;
+an X25519 key alone does not identify an agent.
 
 ### Complete Registration Example
 
@@ -933,6 +1029,9 @@ validatorMain().catch(console.error);
    });
    ```
 
+   Set none for `registerAgentWithParams`. A limit turns off the gas estimate, which stops a registration that would
+   fail before it is sent; see "When a registration did not happen" in step 2.
+
 3. **Monitor gas prices**
    ```javascript
    const feeData = await provider.getFeeData();
@@ -973,7 +1072,7 @@ validatorMain().catch(console.error);
 2. **Use realistic test data**
    ```javascript
    const testAgent = {
-     did: "did:sage:test-agent-" + Date.now(),
+     did: "did:sage:ethereum:test-agent-" + Date.now(),
      name: "Test Agent",
      description: "For testing only",
      endpoint: "https://test.example.com",
@@ -1006,15 +1105,15 @@ if (request.timestamp === 0) {
 **Solution**:
 ```javascript
 // Check commitment timing
-const commitment = await registry.getCommitment(wallet.address);
+const commitment = await registry.registrationCommitments(wallet.address);
 const now = Math.floor(Date.now() / 1000);
-const minTime = commitment.timestamp + 60; // MIN_DELAY
-const maxTime = commitment.timestamp + 3600; // MAX_DELAY
+const minTime = Number(commitment.timestamp) + 60; // MIN_DELAY
+const maxTime = Number(commitment.timestamp) + 3600; // MAX_DELAY
 
 if (now < minTime) {
   console.log(`Wait ${minTime - now} more seconds`);
 } else if (now > maxTime) {
-  console.error("Commitment expired, create new one");
+  console.error("Commitment expired; commit again, the deposit still counts");
 }
 ```
 
@@ -1094,7 +1193,7 @@ For detailed API documentation, see the NatSpec comments in the contract source 
 - **RegistrationParams Struct**: Simplified registration API
 - **Native ERC-8004**: Direct interface implementation, no adapter needed
 - **Time-Locked Activation**: 1-hour delay for community review
-- **Stake Requirement**: 0.01 ETH stake for registration
+- **Stake Requirement**: 0.01 ETH stake for registration, returned to the owner when the agent is closed
 - **Rate Limiting**: 24 registrations per day per address
 
 ### Migration from SageRegistryV3

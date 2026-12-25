@@ -395,7 +395,7 @@ event ValidationFinalized(
  *
  * Fields:
  * - agentId: Unique identifier (keccak256 of DID)
- * - did: Decentralized identifier (e.g., "did:sage:alice")
+ * - did: Decentralized identifier (e.g., "did:sage:ethereum:alice")
  * - owner: Address that controls this agent
  * - name: Human-readable name
  * - description: Agent description/purpose

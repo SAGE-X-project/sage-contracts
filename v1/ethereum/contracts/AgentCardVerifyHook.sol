@@ -6,21 +6,14 @@ import "@openzeppelin/contracts/access/Ownable2Step.sol";
 /**
  * @title AgentCardVerifyHook
  * @notice External verification hook for agent registration validation
- * @dev Implements advanced security checks and anti-fraud detection
+ * @dev AgentCardRegistry calls beforeRegister, which refuses a registration when
+ * - the DID is not did:sage:ethereum:{identifier} in the grammar of chapter 06, at most 256 bytes
+ * - the address is on the blacklist
+ * - the records of this contract hold a key for another owner, or 24 registrations of the address today
  *
- * This contract provides pre-registration validation to prevent:
- * - Invalid DID formats (W3C non-compliance)
- * - Sybil attacks (rate limiting)
- * - Malicious actors (blacklist)
- * - Public key reuse (key tracking)
- * - Mass registration spam (daily limits)
- *
- * Key Features:
- * - DID format validation (did:sage:ethereum:0x...)
- * - Rate limiting (24 registrations per day per address)
- * - Blacklist/whitelist management
- * - Public key reuse prevention across different owners
- * - Owner-only administration
+ * The owner of this contract keeps the lists and the records. The registry writes nothing here, so without an
+ * entry of the owner the last check refuses nobody. The registry itself refuses used keys and limits the
+ * commitments of an address per day. The owner of the registry can replace this contract with setVerifyHook.
  *
  * @custom:security-contact security@sage.com
  */
@@ -28,8 +21,7 @@ contract AgentCardVerifyHook is Ownable2Step {
     // ============ State Variables ============
 
     /**
-     * @notice Daily registration tracking
-     * @dev Maps address → day number → count
+     * @notice Registrations that markKeyUsed has recorded for an address on its last recorded day, and that day
      */
     mapping(address => uint256) public dailyRegistrationCount;
     mapping(address => uint256) public lastRegistrationDay;
@@ -54,8 +46,7 @@ contract AgentCardVerifyHook is Ownable2Step {
 
     /**
      * @notice Public key ownership tracking
-     * @dev Maps key hash → owner address
-     *      Prevents key reuse across different agents
+     * @dev Maps key hash → owner address, as recorded with markKeyUsed
      */
     mapping(bytes32 => address) public keyToOwner;
 
@@ -94,8 +85,8 @@ contract AgentCardVerifyHook is Ownable2Step {
      * Validation Steps:
      * 1. Check blacklist
      * 2. Validate DID format
-     * 3. Check rate limiting (unless whitelisted)
-     * 4. Validate public keys (no reuse)
+     * 3. Check the recorded registrations of today (unless whitelisted)
+     * 4. Check that no key is recorded for another owner
      *
      * @param did DID identifier (e.g., "did:sage:ethereum:0x...")
      * @param owner Registration owner address
@@ -110,7 +101,7 @@ contract AgentCardVerifyHook is Ownable2Step {
         require(!blacklisted[owner], "Address blacklisted");
 
         // 2. Validate DID format
-        _validateDIDFormat(did, owner);
+        _validateDIDFormat(did);
 
         // 3. Check rate limiting (unless whitelisted)
         if (!whitelisted[owner]) {
@@ -133,47 +124,37 @@ contract AgentCardVerifyHook is Ownable2Step {
     // ============ Internal Validation Functions ============
 
     /**
-     * @notice Validate W3C DID format
-     * @dev Format: did:sage:{chain}:0x{address}
+     * @notice Require a DID in its canonical form, did:sage:ethereum:{identifier}
+     * @dev SAGE 0.9.0-draft.1.1, chapter 06 sections 1 and 2. Verifiers look up this form only, so another
+     *      spelling of the chain, such as an alias, would name an agent that nobody can resolve.
      *
-     * Requirements:
-     * - Minimum length: 21 characters
-     * - Prefix: "did:sage:"
-     * - Chain identifier (ethereum, sepolia, mainnet, etc.)
-     * - Address component (optional but recommended)
+     *      identifier = segment *( ":" segment )
+     *      segment    = 1*( ALPHA / DIGIT / "-" / "." / "_" / "~" )
      *
      * @param did DID identifier
-     * @param owner Owner address (for future address validation)
      */
-    function _validateDIDFormat(string calldata did, address owner) internal pure {
-        bytes memory didBytes = bytes(did);
-
-        // Check prefix "did:sage:" first (before length check)
+    function _validateDIDFormat(string calldata did) internal pure {
+        bytes calldata didBytes = bytes(did);
         require(
-            didBytes.length >= 9 &&
-            didBytes[0] == 0x64 && // "d"
-            didBytes[1] == 0x69 && // "i"
-            didBytes[2] == 0x64 && // "d"
-            didBytes[3] == 0x3a && // ":"
-            didBytes[4] == 0x73 && // "s"
-            didBytes[5] == 0x61 && // "a"
-            didBytes[6] == 0x67 && // "g"
-            didBytes[7] == 0x65 && // "e"
-            didBytes[8] == 0x3a,   // ":"
+            didBytes.length >= 18 && bytes18(didBytes[:18]) == bytes18("did:sage:ethereum:"),
             "Invalid DID prefix"
         );
+        require(didBytes.length > 18, "DID too short");
+        require(didBytes.length <= 256, "DID too long");
 
-        // Then check overall length
-        require(didBytes.length > 20, "DID too short");
+        bytes1 previous = ":"; // the prefix ends with a colon, and no segment is empty
+        for (uint256 i = 18; i < didBytes.length; i++) {
+            bytes1 c = didBytes[i];
+            require(c == ":" ? previous != ":" : _isSegmentCharacter(c), "Invalid DID identifier");
+            previous = c;
+        }
+        require(previous != ":", "Invalid DID identifier");
+    }
 
-        // Additional validation could include:
-        // - Chain identifier verification
-        // - Address embedding verification
-        // - Character set validation (alphanumeric + :-)
-        // For now, we validate the prefix which is the critical part
-
-        // Suppress unused variable warning
-        owner; // Future use: validate owner address embedding in DID
+    /// @dev ALPHA / DIGIT / "-" / "." / "_" / "~"
+    function _isSegmentCharacter(bytes1 c) internal pure returns (bool) {
+        return (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || (c >= "0" && c <= "9")
+            || c == "-" || c == "." || c == "_" || c == "~";
     }
 
     /**
@@ -243,18 +224,17 @@ contract AgentCardVerifyHook is Ownable2Step {
         whitelisted[addr] = false;
     }
 
-    // ============ Helper Functions (For Testing) ============
+    // ============ Key Records ============
 
     /**
-     * @notice Mark a key as used by an owner
-     * @dev This is a test helper function
-     *      In production, this would be called by AgentCardRegistry
-     *      after successful registration
+     * @notice Record a key as used by an owner, and count one registration of today for that owner
+     * @dev Only the owner of this contract can call. AgentCardRegistry keeps its own records of used keys and of
+     *      daily commitments and does not call this function.
      *
-     * @param keyHash Hash of the public key
+     * @param keyHash keccak256 of the public key
      * @param owner Owner address
      */
-    function markKeyUsed(bytes32 keyHash, address owner) external {
+    function markKeyUsed(bytes32 keyHash, address owner) external onlyOwner {
         keyToOwner[keyHash] = owner;
 
         // Update rate limiting

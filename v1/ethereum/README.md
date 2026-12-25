@@ -12,7 +12,7 @@ This directory contains the AgentCard smart contracts for SAGE (Secure Agent Gua
 - **Multi-Chain Support**: Deployable on 12 EVM-compatible networks
 - **Multi-Key Architecture**: Support for ECDSA, Ed25519, and X25519 keys
 - **Commit-Reveal Pattern**: Front-running protection for agent registration
-- **Comprehensive Testing**: 275 passing tests across 6 test phases
+- **Testing**: Unit, integration, access and stake tests; see [Test Coverage](#test-coverage)
 
 ## Architecture
 
@@ -40,17 +40,29 @@ The core contract that implements both SAGE-specific functionality and ERC-8004 
 - **Commit-Reveal Registration**: Two-phase registration to prevent front-running
 - **Multi-Key Support**: Up to 10 keys per agent (ECDSA, Ed25519, X25519)
 - **Key Management**: Add, revoke, and rotate keys
-- **Agent Lifecycle**: Activation, updates, and deactivation
-- **Security Features**: Pausable, reentrancy protection, two-step ownership
+- **Agent Lifecycle**: Activation, updates, and deactivation. Anyone can complete the first activation after the
+  delay; after a deactivation only the owner or an approved operator can activate the agent
+- **Deposit and Stake**: The ether sent with a commitment becomes the stake of the agent. The account that paid gets it
+  back with `withdrawDeposit` before the registration, or with `closeAgent` from an inactive agent 30 days or more after
+  the registration. `closeAgent` ends the agent for good; a deactivation moves no ether and can be undone
+- **Security Features**: Pausable, reentrancy protection, two-step ownership. A pause stops commitments,
+  registrations, activations, agent updates and key changes, but not deactivations, operator approvals and returns of
+  ether
 
 ### AgentCardVerifyHook
 
-Pre-registration validation hook that enforces:
+The registry asks this hook before a registration. The hook refuses
 
-- DID format validation (`did:sage:{chain}:{address}`)
-- Public key format verification
-- Key type validation (ECDSA, Ed25519, X25519)
-- Zero-key prevention
+- a DID that is not in the canonical form `did:sage:ethereum:{identifier}`, with an identifier in the grammar of
+  chapter 06 section 1 and at most 256 bytes
+- an address on its blacklist
+- a key that its records hold for another owner
+- an address with 24 recorded registrations on the same day, unless the address is on its whitelist
+
+Only the owner of the hook writes the lists and the records (`markKeyUsed`). The registry does not write to the hook, so
+without an entry of its owner the last two checks refuse nobody. The hook does not check keys otherwise: the registry checks
+their type, length and proof, refuses used keys and limits the commitments of an account to 24 a day. The owner of the
+registry can replace the hook with `setVerifyHook`.
 
 ## Supported Networks
 
@@ -121,7 +133,7 @@ npm run compile
 npm test
 ```
 
-Expected output: **275 passing tests** -
+All tests must pass.
 
 ## Deployment
 
@@ -191,7 +203,7 @@ After successful deployment, you'll see:
    Chain ID:             1001
    AgentCardRegistry:    0x...
    AgentCardVerifyHook:  0x...
-   Total Gas Used:       ~5,000,000
+   Total Gas Used:       ~8,050,000
 
 -  Next Steps:
    1. Verify contracts on block explorer
@@ -208,10 +220,17 @@ Deployment information is saved in:
 ### Ethereum Sepolia Testnet
 
 #### AgentCard Contracts
+
+These two contracts are superseded and must not be used with SAGE 0.9.0. The current sources are not deployed yet; see
+[`../docs/DEPLOYMENTS.md`](../docs/DEPLOYMENTS.md).
+
 - **AgentCardRegistry**: [`0xC7eCF7Ad6ee71CB0d94f0eb00F46f1DDf432a808`](https://sepolia.etherscan.io/address/0xC7eCF7Ad6ee71CB0d94f0eb00F46f1DDf432a808)
 - **AgentCardVerifyHook**: [`0xf3be150cd4EC0819bef95890DeeE0B71d9C94F6b`](https://sepolia.etherscan.io/address/0xf3be150cd4EC0819bef95890DeeE0B71d9C94F6b)
 
 #### ERC-8004 Standalone Contracts
+
+ERC8004ValidationRegistry is superseded and to be redeployed.
+
 - **ERC8004IdentityRegistry**: [`0x5B0763c3649eee889966dF478a73e53Df0420C84`](https://sepolia.etherscan.io/address/0x5B0763c3649eee889966dF478a73e53Df0420C84)
 - **ERC8004ReputationRegistry**: [`0xE953B278fd2378BA4987FE07f71575dd3353C9a8`](https://sepolia.etherscan.io/address/0xE953B278fd2378BA4987FE07f71575dd3353C9a8)
 - **ERC8004ValidationRegistry**: [`0x97291e2D3023d166878ed45BBD176F92E5Fda098`](https://sepolia.etherscan.io/address/0x97291e2D3023d166878ed45BBD176F92E5Fda098)
@@ -246,12 +265,10 @@ contracts/ethereum/
 │   └── deprecated/                 - -   Legacy scripts
 │
 ├── test/                    # Test files
-│   ├── AgentCardRegistry.test.js   -  47 tests
-│   ├── AgentCardStorage.test.js    -  25 tests
-│   ├── AgentCardVerifyHook.test.js -  36 tests
-│   ├── ERC8004InterfaceInRegistry.test.js -  8 tests
-│   ├── FullWorkflow.test.js        -  8 tests
-│   └── deprecated/                 - -   Legacy tests (22 failing - expected)
+│   ├── *.test.js                   -  See Test Coverage below
+│   ├── governance/                 -  Governance tests
+│   ├── helpers/                    -  Keys, proofs and deployment for the tests
+│   └── vectors/                    -  Test vectors
 │
 ├── deployments/             # Deployment records
 │   ├── README.md                   -  Multi-chain deployment guide
@@ -269,7 +286,7 @@ contracts/ethereum/
 
 ```bash
 npm run compile          # Compile contracts
-npm test                 # Run all tests (202 passing)
+npm test                 # Run all tests
 npm run test:kairos      # Run tests on Kairos network
 npm run coverage         # Generate coverage report
 npm run lint             # Lint Solidity code
@@ -344,58 +361,62 @@ npm run clean:deep        # Clean + remove node_modules
 
 ## Test Coverage
 
-### Test Phases (202 Tests Total)
+### Test Files
 
 | Phase | Test File | Tests | Coverage |
 |-------|-----------|-------|----------|
 | Phase 1 | AgentCardStorage.test.js | 25 | Storage layer, structs, events |
-| Phase 2 | AgentCardVerifyHook.test.js | 36 | DID validation, key verification |
-| Phase 3 | AgentCardRegistry.test.js | 47 | Registration, key mgmt, security |
-| Phase 4 | ERC8004InterfaceInRegistry.test.js | 8 | ERC-8004 compliance |
-| Phase 5 | FullWorkflow.test.js | 8 | Integration workflows |
-| Key proofs | KeyProof.test.js, Ed25519Verifier.test.js | 56 | Proof of possession, revocation, KEM rotation, verdicts of the Go core |
-| Phase 6 | Governance tests | 78 | Multi-sig, TEE keys, timelock, integration |
+| Phase 2 | AgentCardVerifyHook.test.js | 29 | DID form and grammar, lists, records |
+| Phase 3 | AgentCardRegistry.test.js | 63 | Registration, key mgmt, security |
+| Phase 4 | ERC8004InterfaceInRegistry.test.js, ERC8004AccessControl.test.js | 34 | ERC-8004 interface, owners of the standalone registries |
+| Phase 5 | FullWorkflow.test.js | 10 | Integration workflows |
+| Key proofs | KeyProof.test.js, Ed25519Verifier.test.js | 59 | Proof of possession, X25519 keys without one, DID form, revocation, KEM rotation, verdicts of the Go core |
+| Access | RegistryAccess.test.js | 27 | Activation, settings, operators, records of key use, X25519 entries of several agents |
+| Stake | RegistryStake.test.js | 63 | Deposits, deactivation, closing, pause, balance after random sequences of calls |
+| Phase 6 | Governance tests | 63 | Multi-sig, TEE keys, timelock, integration |
 
 **Phase 6 - Governance Tests:**
 
 | Test File | Tests | Coverage |
 |-----------|-------|----------|
-| SimpleMultiSig.test.js | 23 | Multi-signature proposals and execution |
-| TEEKeyRegistry.test.js | 37 | TEE key registration and attestation |
-| TimelockController.test.js | 30 | Time-locked governance operations |
-| GovernanceIntegration.test.js | 15 | End-to-end governance workflows |
+| SimpleMultiSig.test.js | 15 | Multi-signature proposals and execution |
+| TEEKeyRegistry.test.js | 20 | TEE key registration and attestation |
+| TimelockController.test.js | 18 | Time-locked governance operations |
+| GovernanceIntegration.test.js | 10 | End-to-end governance workflows |
 
-**Total**: 202/202 passing
+**Total**: 373
 
 ### Key Test Areas
 
-- -  Commit-reveal pattern (9 tests)
-- -  Multi-key registration (12 tests)
-- -  Key management (9 tests)
-- -  Agent lifecycle (10 tests)
-- -  Security features (8 tests)
-- -  DID validation (10 tests)
-- -  Key verification (13 tests)
-- -  ERC-8004 interface (8 tests)
-- -  Full workflows (8 tests)
+- Commit-reveal pattern
+- Multi-key registration
+- Key management
+- Agent lifecycle
+- Security features
+- DID validation
+- Key proofs
+- ERC-8004 interface
+- Full workflows
 
 ## Gas Costs
 
-Approximate gas costs on Kaia network:
+Approximate gas costs, measured with Hardhat:
 
 | Operation | Gas Used | Description |
 |-----------|----------|-------------|
-| Deploy Hook | ~1,000,000 | AgentCardVerifyHook deployment |
-| Deploy Ed25519Verifier | ~2,050,000 | Ed25519Verifier deployment |
-| Deploy Registry | ~5,120,000 | AgentCardRegistry deployment |
-| Commit Registration | ~100,000 | Phase 1 commitment |
-| Reveal Registration | ~820,000 | Phase 2 reveal (1 secp256k1 key); ~1,270,000 with 1 Ed25519 key |
-| Add Key | ~360,000 | Add a secp256k1 key; ~825,000 for an Ed25519 key |
-| Revoke Key | ~50,000 | Revoke a key |
-| Update Agent | ~80,000 | Update endpoint/capabilities |
-| Deactivate Agent | ~60,000 | Deactivate agent |
+| Deploy Hook | ~899,000 | AgentCardVerifyHook deployment |
+| Deploy Ed25519Verifier | ~2,052,000 | Ed25519Verifier deployment |
+| Deploy Registry | ~5,102,000 | AgentCardRegistry deployment |
+| Commit Registration | ~144,000 | Phase 1 commitment, first of an account |
+| Withdraw Deposit | ~42,000 | Return the deposit and end the commitment |
+| Reveal Registration | ~836,000 | Phase 2 reveal (1 secp256k1 key); ~1,253,000 with 1 Ed25519 key |
+| Add Key | ~353,000 | Add a secp256k1 key; ~824,000 for an Ed25519 key |
+| Revoke Key | ~54,000 | Revoke a key |
+| Update Agent | ~53,000 | Update endpoint/capabilities |
+| Deactivate Agent | ~51,000 | Deactivate agent |
+| Close Agent | ~62,000 | End an inactive agent and return its stake |
 
-**Total deployment cost**: ~5,000,000 gas
+**Total deployment cost**: ~8,050,000 gas
 
 ## ERC-8004 Compliance
 
@@ -444,14 +465,13 @@ If you're migrating from SageRegistryV2 or SageRegistryV4:
 - -  Pausable functionality
 - -  Two-step ownership transfer
 - -  DID format validation
-- -  Public key validation
-- -  Zero-key prevention
+- -  Public key type and length checks
 - -  Key ownership verification (proof of possession for secp256k1 and Ed25519)
 
 ### Audit Status
 
 - Code review: -  Complete
-- Test coverage: -  202/202 tests passing
+- Test coverage: see [Test Coverage](#test-coverage)
 - Security audit:  Pending external audit
 
 **Important**: Use testnets for initial deployment and testing. Deploy to mainnet only after thorough testing.

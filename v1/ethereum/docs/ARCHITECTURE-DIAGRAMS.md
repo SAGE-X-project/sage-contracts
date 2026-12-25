@@ -45,7 +45,7 @@
 │  │           │                   │                │         │  │
 │  │           │  ┌────────────────▼────────────────▼───┐    │  │
 │  │           │  │     AgentCardVerifyHook            │    │  │
-│  │           │  │  (DID validation, Rate limiting)   │    │  │
+│  │           │  │  (DID validation, lists, records)  │    │  │
 │  │           │  └────────────────────────────────────┘    │  │
 │  │           │                                             │  │
 │  │           │  ┌────────────────┐                        │  │
@@ -113,10 +113,10 @@
 │  │        AgentCardVerifyHook.sol                     │    │
 │  │  (Pre-registration Validation)                     │    │
 │  │                                                     │    │
-│  │  • DID format validation                           │    │
-│  │  • Rate limiting (24/day)                          │    │
+│  │  • DID form and identifier grammar                 │    │
 │  │  • Blacklist/whitelist                             │    │
-│  │  • Public key reuse check                          │    │
+│  │  • Records of keys and daily registrations,        │    │
+│  │    written by the owner of the hook only           │    │
 │  └────────────────────────────────────────────────────┘    │
 │                                                              │
 ├──────────────────────────────────────────────────────────────┤
@@ -207,10 +207,11 @@
      │                                          │     │
      │                                    commitHash, │
      │                                    timestamp,  │
-     │                                    revealed=false
+     │                                    revealed=false,
+     │                                    deposit += ETH
      │                                          └─────┤
      │                                                │
-     │ ◄──emit RegistrationCommitted()───────────────┤
+     │ ◄──emit CommitmentRecorded()──────────────────┤
      │                                                │
      │                                                │
      │ 3. Wait 1 minute (MIN_DELAY)                   │
@@ -241,6 +242,7 @@
      │                                                │
      │                                       Register │
      │                                       agentId  │
+     │                                       Stake = deposit
      │                                       Set activation
      │                                       time = now + 1h
      │                                                │
@@ -260,6 +262,43 @@
      │ ◄──emit AgentActivated(agentId)───────────────┤
      │                                                │
 ```
+
+### Deposit and Stake
+
+The registry holds the deposits of the accounts and the stakes of the agents. Ether goes back only to the account that
+paid it, in a call of that account.
+
+```
+             commitRegistration(hash) + ETH   (again: the deposit adds up)
+                          │
+                          ▼
+                 ┌─────────────────┐  withdrawDeposit
+                 │ Deposit of the  ├───────────────────────────► returned to the account
+                 │ account         │
+                 └────────┬────────┘
+                          │ registerAgentWithParams
+                          ▼
+                 ┌─────────────────┐
+                 │ Stake of the    │
+                 │ agent, inactive ├──── deactivate ────────┐
+                 └────────┬────────┘                        │
+                          │ activateAgent                   │
+                          ▼                                 ▼
+                 ┌─────────────────┐  deactivate   ┌─────────────────┐
+                 │ Active          ├──────────────►│ Deactivated     │
+                 │                 │◄──────────────┤                 │
+                 └─────────────────┘ activateAgent └────────┬────────┘
+                                                            │ closeAgent, by the owner only,
+                                                            │ 30 days or more after registration
+                                                            ▼
+                                                   ┌─────────────────┐
+                                                   │ Closed for good ├──► stake returned to the owner
+                                                   └─────────────────┘
+```
+
+`closeAgent` accepts every inactive agent, also one that was never activated. Deactivating again changes nothing. A pause
+stops commitments, registrations, activations, agent updates and key changes. Deactivations, operator approvals,
+`closeAgent` and `withdrawDeposit` go on.
 
 ### Multi-Key Support
 
@@ -290,8 +329,8 @@
 │  ┌──────────────────────────────────────────────────┐ │
 │  │ Key 3: X25519 (KME Public Key)                   │ │
 │  │  • Public Key: 0x... (32 bytes)                  │ │
-│  │  • Signature: 0x... (EIP-191, owner account)     │ │
-│  │  • Verified: Yes (bound to the owner account)    │ │
+│  │  • Signature: empty (no proof for this type)     │ │
+│  │  • Verified: listed by the owner or an operator  │ │
 │  │  • Use: HPKE encryption, ECDH key exchange       │ │
 │  │  • Stored in: agent.kmePublicKey field           │ │
 │  └──────────────────────────────────────────────────┘ │
@@ -682,7 +721,7 @@
 │  Layer 2: Transaction Security                          │
 │  ┌────────────────────────────────────────────────────┐ │
 │  │ • Commit-reveal pattern (front-running)           │ │
-│  │ • ChainId inclusion (cross-chain replay)          │ │
+│  │ • ChainId in commitments (cross-chain replay)     │ │
 │  │ • Nonce tracking (replay attacks)                 │ │
 │  │ • Timing constraints (MEV protection)             │ │
 │  │ • Stake requirement (0.01 ETH)                    │ │
@@ -729,8 +768,9 @@
 │  and submits with higher gas    Hides intent until reveal│
 │                                                           │
 │  Cross-Chain Replay                                      │
-│  Attacker replays signature ->   ChainId in all hashes    │
-│  on different network           Network-specific commits │
+│  Attacker replays a         ->   ChainId in commitments   │
+│  commitment on another          Key proofs bind the DID, │
+│  network                        not a chain or registry  │
 │                                                           │
 │  Sybil Attack                                            │
 │  Attacker creates many      ->   Stake requirement        │
@@ -751,8 +791,9 @@
 │  validator submissions          (1 min - 1 hour window)  │
 │                                                           │
 │  Key Reuse Attack                                        │
-│  Attacker reuses public key ->   Key hash tracking        │
-│  across multiple agents         Prevent reuse globally   │
+│  Attacker reuses public key ->   Signing keys: proof, one │
+│  across multiple agents         entry in the registry    │
+│                                 X25519: entry per agent  │
 │                                                           │
 │  Time-based Attack                                       │
 │  Instant malicious agent    ->   1-hour activation delay  │

@@ -57,7 +57,7 @@ abstract contract AgentCardStorage {
         string name;                // Human-readable agent name
         string description;         // Agent description
         string endpoint;            // AgentCard URL or IPFS hash
-        bytes32[] keyHashes;        // Array of key hashes (up to 10 keys)
+        bytes32[] keyHashes;        // Identifiers of the listed keys (up to 10 keys); see agentKeys
         string capabilities;        // JSON-encoded capabilities string
         address owner;              // Agent owner address (controls the agent)
         uint256 registeredAt;       // Registration timestamp (block.timestamp)
@@ -74,7 +74,7 @@ abstract contract AgentCardStorage {
      * Key Verification:
      * - ECDSA and Ed25519: `signature` is the proof of possession of SAGE 0.9.0-draft.1.1, chapter 06
      *   section 4, and the registry verifies it before it lists the key
-     * - X25519: `signature` is the EIP-191 signature of the account that listed the key
+     * - X25519: `signature` is empty, because the specification defines no proof for these keys
      *
      * Storage Layout:
      * - Slot 0: keyType (uint8 - 1 byte) + keyData (bytes - dynamic)
@@ -85,7 +85,7 @@ abstract contract AgentCardStorage {
         KeyType keyType;            // Type of cryptographic key
         bytes keyData;              // Raw public key bytes
         bytes signature;            // Key proof (see above)
-        bool verified;              // Verification status (true if ownership proven)
+        bool verified;              // True from the listing to the revocation; no proof for X25519
         uint256 registeredAt;       // Key registration timestamp
     }
 
@@ -114,7 +114,7 @@ abstract contract AgentCardStorage {
      * @dev Prevents front-running attacks on valuable DIDs
      *
      * Commit-Reveal Flow:
-     * 1. User calls commitRegistration(hash) with stake
+     * 1. User calls commitRegistration(hash) with the deposit, which later becomes the stake
      * 2. Wait COMMIT_MIN_DELAY (1 minute) to prevent instant reveal
      * 3. User calls registerAgent(..., salt) with reveal data
      * 4. Contract verifies hash matches commitment
@@ -158,8 +158,10 @@ abstract contract AgentCardStorage {
 
     /**
      * @notice Key storage
-     * @dev Maps key hash to key data
-     *      Key hash = keccak256(keyData)
+     * @dev Maps key identifier (keyHash) to key data
+     *      ECDSA and Ed25519: keccak256(keyData)
+     *      X25519: keccak256(abi.encode(agentId, keccak256(keyData))), because these keys have no proof of
+     *      possession and several agents can list the same one
      */
     mapping(bytes32 => AgentKey) internal agentKeys;
 
@@ -193,9 +195,8 @@ abstract contract AgentCardStorage {
 
     /**
      * @notice Public key usage tracking
-     * @dev Prevents public key reuse across different agents
-     *      Maps: keccak256(publicKey) → true if used
-     *      Prevents Sybil attacks and key theft
+     * @dev Maps: key identifier (see agentKeys) → true if used, also after a revocation
+     *      A signing key is used once in the whole registry, an X25519 key once per agent
      */
     mapping(bytes32 => bool) internal publicKeyUsed;
 
@@ -206,6 +207,24 @@ abstract contract AgentCardStorage {
      *      Operators can manage agents on behalf of owners
      */
     mapping(bytes32 => mapping(address => bool)) public agentOperators;
+
+    /**
+     * @notice Agents that their owner or an operator has deactivated at least once
+     * @dev Only the owner or an approved operator may activate such an agent
+     */
+    mapping(bytes32 => bool) internal agentWithdrawn;
+
+    /**
+     * @notice Ether that an account has paid with its commitments and that is not the stake of an agent yet
+     * @dev Outside RegistrationCommitment, whose members are part of the ABI
+     *      The registry holds at least the sum of these deposits and of agentStakes
+     */
+    mapping(address => uint256) public commitmentDeposits;
+
+    /**
+     * @notice Agents that their owner has closed; they can never be activated again
+     */
+    mapping(bytes32 => bool) public agentClosed;
 
     // ============ Constants ============
 
@@ -252,6 +271,16 @@ abstract contract AgentCardStorage {
      */
     uint256 internal constant MAX_DAILY_REGISTRATIONS = 24;
 
+    /**
+     * @notice Longest activation delay that the owner of the registry can set
+     */
+    uint256 internal constant MAX_ACTIVATION_DELAY = 7 days;
+
+    /**
+     * @notice Time from the registration of an agent until its owner can close it and get the stake back
+     */
+    uint256 internal constant STAKE_LOCK_PERIOD = 30 days;
+
     // ============ Events ============
 
     /**
@@ -271,7 +300,7 @@ abstract contract AgentCardStorage {
     /**
      * @notice Emitted when a key is added to an agent
      * @param agentId Agent identifier
-     * @param keyHash Hash of the public key (keccak256(keyData))
+     * @param keyHash Identifier of the key; pass it to getKey and revokeKey
      * @param keyType Type of key (ECDSA, Ed25519, or X25519)
      * @param timestamp Addition timestamp
      */
@@ -285,7 +314,7 @@ abstract contract AgentCardStorage {
     /**
      * @notice Emitted when a key is revoked from an agent
      * @param agentId Agent identifier
-     * @param keyHash Hash of the revoked key
+     * @param keyHash Identifier of the revoked key
      * @param timestamp Revocation timestamp
      */
     event KeyRevoked(
@@ -315,9 +344,21 @@ abstract contract AgentCardStorage {
     );
 
     /**
-     * @notice Emitted when a registration commitment is recorded
+     * @notice Emitted when an agent is closed for good
+     * @param agentId Agent identifier
+     * @param stake Amount returned to the owner, in wei
+     * @param timestamp Closing timestamp
+     */
+    event AgentClosed(
+        bytes32 indexed agentId,
+        uint256 stake,
+        uint256 timestamp
+    );
+
+    /**
+     * @notice Emitted when a registration commitment is recorded, or ended by withdrawDeposit
      * @param committer Address that made the commitment
-     * @param commitHash Hash of the commitment
+     * @param commitHash Hash of the commitment, or zero when the commitment was ended
      * @param timestamp Commitment timestamp
      */
     event CommitmentRecorded(
@@ -343,7 +384,7 @@ abstract contract AgentCardStorage {
     /**
      * @notice Emitted when KME public key is updated
      * @param agentId Agent identifier
-     * @param keyHash Hash of the new KME key (keccak256(kemPublicKey))
+     * @param keyHash Identifier of the new KME key; pass it to getKey and revokeKey
      * @param timestamp Update timestamp
      */
     event KEMKeyUpdated(

@@ -17,7 +17,7 @@
 import { expect } from "chai";
 import { parseEther, keccak256, AbiCoder, ZeroAddress } from "ethers";
 import { network } from "hardhat";
-import { deployRegistry, newEd25519Key, newSecp256k1Key, signX25519Ownership } from "./helpers/keyProof.js";
+import { deployRegistry, keyId, KeyType, newEd25519Key, newSecp256k1Key } from "./helpers/keyProof.js";
 
 // Initialize ethers from network connection
 const { ethers } = await network.connect();
@@ -78,9 +78,8 @@ describe("AgentCardRegistry", function () {
     await ethers.provider.send("evm_mine");
   }
 
-  // Helper function to create X25519 ownership signature
-  const createX25519Signature = (signer, x25519Key) =>
-    signX25519Ownership(signer, x25519Key, chainId, registryAddress);
+  /** The specification defines no proof for X25519 keys (key agreement only). */
+  const NO_PROOF = "0x";
 
   beforeEach(async function () {
     [owner, user1, user2, attacker] = await ethers.getSigners();
@@ -552,19 +551,6 @@ describe("AgentCardRegistry", function () {
       const salt = ethers.randomBytes(32);
       const x25519Key = "0x" + "c".repeat(64); // 32 bytes
 
-      // Create X25519 ownership signature
-      const message = ethers.solidityPackedKeccak256(
-        ["string", "bytes", "uint256", "address", "address"],
-        [
-          "SAGE X25519 Ownership:",
-          x25519Key,
-          chainId,
-          registryAddress,
-          user1.address,
-        ]
-      );
-      const x25519Sig = await user1.signMessage(ethers.getBytes(message));
-
       await commitAndAdvanceTime(user1, validDID1, [x25519Key], salt);
 
       const params = createRegistrationParams(
@@ -572,7 +558,7 @@ describe("AgentCardRegistry", function () {
         "Test Agent",
         [x25519Key],
         [2], // X25519
-        [x25519Sig],
+        [NO_PROOF],
         salt
       );
 
@@ -589,15 +575,12 @@ describe("AgentCardRegistry", function () {
       const ed25519Key = agentKey.publicKey;
       const x25519Key = "0x" + "c".repeat(64);
 
-      // Create proper X25519 ownership signature
-      const x25519Sig = await createX25519Signature(user1, x25519Key);
-
       const keys = [ecdsaKey, ed25519Key, x25519Key];
       const types = [0, 1, 2];
       const sigs = [
         validSig1,
         agentKey.prove(validDID1),
-        x25519Sig, // ✅ Use proper ECDSA ownership signature
+        NO_PROOF,
       ];
 
       await commitAndAdvanceTime(user1, validDID1, keys, salt);
@@ -972,7 +955,7 @@ describe("AgentCardRegistry", function () {
       );
     });
 
-    it("R3.4.7: Should allow anyone to call activateAgent", async function () {
+    it("R3.4.7: Should allow anyone to call activateAgent for the first activation", async function () {
       // Advance time
       await ethers.provider.send("evm_increaseTime", [3601]);
       await ethers.provider.send("evm_mine");
@@ -999,7 +982,7 @@ describe("AgentCardRegistry", function () {
       expect(agent.active).to.be.false;
     });
 
-    it("R3.4.9: Should return stake after 30 days deactivation", async function () {
+    it("R3.4.9: Should return the stake when the owner closes the inactive agent after 30 days", async function () {
       // Deactivate
       await registry.connect(user1).deactivateAgentByHash(agentId);
 
@@ -1010,8 +993,7 @@ describe("AgentCardRegistry", function () {
       // Get balance before
       const balanceBefore = await ethers.provider.getBalance(user1.address);
 
-      // Deactivate again to trigger stake return
-      const tx = await registry.connect(user1).deactivateAgentByHash(agentId);
+      const tx = await registry.connect(user1).closeAgent(agentId);
       const receipt = await tx.wait();
       const gasUsed = receipt.gasUsed * receipt.gasPrice;
 
@@ -1192,7 +1174,7 @@ describe("AgentCardRegistry", function () {
 
         const keys = [validKey1, x25519Key];
         const keyTypes = [0, 2]; // ECDSA=0, X25519=2
-        const x25519Sig = await createX25519Signature(user1, x25519Key);
+        const x25519Sig = NO_PROOF;
         const signatures = [validSig1, x25519Sig];
 
         await commitAndAdvanceTime(user1, validDID1, keys, salt);
@@ -1280,8 +1262,8 @@ describe("AgentCardRegistry", function () {
 
         const keys = [validKey1, x25519Key1, x25519Key2];
         const keyTypes = [0, 2, 2]; // ECDSA, X25519, X25519
-        const x25519Sig1 = await createX25519Signature(user1, x25519Key1);
-        const x25519Sig2 = await createX25519Signature(user1, x25519Key2);
+        const x25519Sig1 = NO_PROOF;
+        const x25519Sig2 = NO_PROOF;
         const signatures = [validSig1, x25519Sig1, x25519Sig2];
 
         await commitAndAdvanceTime(user1, validDID1, keys, salt);
@@ -1306,7 +1288,7 @@ describe("AgentCardRegistry", function () {
 
         const keys = [validKey1, invalidX25519Key];
         const keyTypes = [0, 2];
-        const x25519Sig = await createX25519Signature(user1, invalidX25519Key);
+        const x25519Sig = NO_PROOF;
         const signatures = [validSig1, x25519Sig];
 
         await commitAndAdvanceTime(user1, validDID1, keys, salt);
@@ -1331,7 +1313,7 @@ describe("AgentCardRegistry", function () {
 
         const keys = [validKey1, x25519Key];
         const keyTypes = [0, 2];
-        const x25519Sig = await createX25519Signature(user1, x25519Key);
+        const x25519Sig = NO_PROOF;
         const signatures = [validSig1, x25519Sig];
 
         await commitAndAdvanceTime(user1, validDID1, keys, salt);
@@ -1356,108 +1338,45 @@ describe("AgentCardRegistry", function () {
         );
 
         expect(kmeEvent).to.not.be.undefined;
-        expect(kmeEvent.args.keyHash).to.equal(keccak256(x25519Key));
+        const agentId = await registry.didToAgentId(validDID1);
+        expect(kmeEvent.args.keyHash).to.equal(keyId(agentId, KeyType.X25519, x25519Key));
       });
     });
 
-    // ========== 3.6.2: X25519 Ownership Verification ==========
+    // ========== 3.6.2: X25519 Keys Have No Proof ==========
 
-    describe("3.6.2: X25519 Ownership Verification", function () {
-      it("R3.6.6: Should reject X25519 registration without signature", async function () {
+    describe("3.6.2: X25519 Keys Have No Proof", function () {
+      for (const [name, proof, reason] of [
+        ["R3.6.6: Should register an X25519 key without a proof", async () => NO_PROOF, null],
+        ["R3.6.7: Should reject an X25519 key with a signature", () => user1.signMessage("X25519"), "X25519 key takes no proof"],
+      ]) {
+        it(name, async function () {
+          const salt = ethers.randomBytes(32);
+          const keys = [validKey1, ethers.randomBytes(32)];
+          await commitAndAdvanceTime(user1, validDID1, keys, salt);
+          const params = createRegistrationParams(validDID1, "Agent", keys, [0, 2], [validSig1, await proof()], salt);
+          const registration = registry.connect(user1).registerAgentWithParams(params);
+          if (reason) await expect(registration).to.be.revertedWith(reason);
+          else await expect(registration).to.not.be.revert(ethers);
+        });
+      }
+
+      it("R3.6.8: Should list one X25519 key for several agents, each with its own entry", async function () {
         const salt = ethers.randomBytes(32);
-        const x25519Key = ethers.randomBytes(32);
+        const kemKey = ethers.randomBytes(32);
 
-        const keys = [validKey1, x25519Key];
-        const keyTypes = [0, 2];
-        const signatures = [validSig1, "0x"]; // Empty signature
-
-        await commitAndAdvanceTime(user1, validDID1, keys, salt);
-
-        const params = createRegistrationParams(
-          validDID1,
-          "Agent without X25519 sig",
-          keys,
-          keyTypes,
-          signatures,
-          salt
-        );
-
-        await expect(
-          registry.connect(user1).registerAgentWithParams(params)
-        ).to.be.revertedWith(
-          "X25519 requires ECDSA signature for ownership proof"
-        );
-      });
-
-      it("R3.6.7: Should reject X25519 with invalid signature", async function () {
-        const salt = ethers.randomBytes(32);
-        const x25519Key = ethers.randomBytes(32);
-
-        const keys = [validKey1, x25519Key];
-        const keyTypes = [0, 2];
-
-        // Sign with wrong signer (user2 instead of user1)
-        const wrongSig = await createX25519Signature(user2, x25519Key);
-        const signatures = [validSig1, wrongSig];
-
-        await commitAndAdvanceTime(user1, validDID1, keys, salt);
-
-        const params = createRegistrationParams(
-          validDID1,
-          "Agent with wrong X25519 sig",
-          keys,
-          keyTypes,
-          signatures,
-          salt
-        );
-
-        await expect(
-          registry.connect(user1).registerAgentWithParams(params)
-        ).to.be.revertedWith("Invalid X25519 ownership proof");
-      });
-
-      it("R3.6.8: Should prevent attacker from registering others' X25519 key", async function () {
-        // Victim's X25519 key (publicly known)
-        const victimX25519Key = ethers.randomBytes(32);
-
-        // Attacker tries to register with victim's X25519 key
-        const salt = ethers.randomBytes(32);
-        const attackerECDSAKey = validKey3;
-
-        const keys = [attackerECDSAKey, victimX25519Key];
-        const keyTypes = [0, 2];
-
-        // Attacker signs with their own ECDSA key
-        const attackerECDSASig = validSig3;
-        const attackerX25519Sig = await createX25519Signature(
-          attacker,
-          victimX25519Key
-        );
-        const signatures = [attackerECDSASig, attackerX25519Sig];
-
-        await commitAndAdvanceTime(attacker, validDID3, keys, salt);
-
-        const params = createRegistrationParams(
-          validDID3,
-          "Attacker with victim key",
-          keys,
-          keyTypes,
-          signatures,
-          salt
-        );
-
-        // This should succeed because attacker signed with their own ECDSA key
-        // The X25519 signature proves attacker owns the transaction, not the X25519 key
-        // This is the security model: X25519 key ownership is proven by ECDSA signature
-        await expect(
-          registry.connect(attacker).registerAgentWithParams(params)
-        ).to.not.be.revert(ethers);
-
-        // However, this is CORRECT behavior:
-        // - Attacker can register ANY X25519 key if they sign it with their ECDSA key
-        // - But they can only use their own ECDSA key (msg.sender check)
-        // - So attacker proves: "I (attacker) want to use this X25519 key for MY agent"
-        // - This doesn't let them impersonate the victim
+        // The specification defines no proof for X25519 keys, so an entry belongs to one agent only
+        for (const [user, did, key, proof] of [
+          [user2, validDID3, validKey3, validSig3],
+          [user1, validDID1, validKey1, validSig1],
+        ]) {
+          const keys = [key, kemKey];
+          await commitAndAdvanceTime(user, did, keys, salt);
+          await registry
+            .connect(user)
+            .registerAgentWithParams(createRegistrationParams(did, "Agent", keys, [0, 2], [proof, NO_PROOF], salt));
+          expect(await registry.getKEMKey(await registry.didToAgentId(did))).to.equal(ethers.hexlify(kemKey));
+        }
       });
     });
 
@@ -1473,7 +1392,7 @@ describe("AgentCardRegistry", function () {
         x25519TestKey = ethers.randomBytes(32);
         const keys1 = [validKey1, x25519TestKey];
         const keyTypes1 = [0, 2];
-        const x25519Sig = await createX25519Signature(user1, x25519TestKey);
+        const x25519Sig = NO_PROOF;
         const signatures1 = [validSig1, x25519Sig];
 
         await commitAndAdvanceTime(user1, validDID1, keys1, salt1);
@@ -1562,7 +1481,7 @@ describe("AgentCardRegistry", function () {
 
         const keys = [validKey1, originalX25519Key];
         const keyTypes = [0, 2];
-        const x25519Sig = await createX25519Signature(user1, originalX25519Key);
+        const x25519Sig = NO_PROOF;
         const signatures = [validSig1, x25519Sig];
 
         await commitAndAdvanceTime(user1, validDID1, keys, salt);
@@ -1590,7 +1509,7 @@ describe("AgentCardRegistry", function () {
 
       it("R3.6.13: Should update kemPublicKey via updateKEMKey()", async function () {
         const newX25519Key = ethers.randomBytes(32);
-        const newSig = await createX25519Signature(user1, newX25519Key);
+        const newSig = NO_PROOF;
 
         await registry
           .connect(user1)
@@ -1602,7 +1521,7 @@ describe("AgentCardRegistry", function () {
 
       it("R3.6.14: Should emit KEMKeyUpdated event on successful update", async function () {
         const newX25519Key = ethers.randomBytes(32);
-        const newSig = await createX25519Signature(user1, newX25519Key);
+        const newSig = NO_PROOF;
 
         await expect(
           registry.connect(user1).updateKEMKey(agentId, newX25519Key, newSig)
@@ -1610,7 +1529,7 @@ describe("AgentCardRegistry", function () {
           .to.emit(registry, "KEMKeyUpdated")
           .withArgs(
             agentId,
-            keccak256(newX25519Key),
+            keyId(agentId, KeyType.X25519, newX25519Key),
             await ethers.provider
               .getBlock("latest")
               .then((b) => b.timestamp + 1)
@@ -1619,7 +1538,7 @@ describe("AgentCardRegistry", function () {
 
       it("R3.6.15: Should prevent unauthorized KME key updates", async function () {
         const newX25519Key = ethers.randomBytes(32);
-        const newSig = await createX25519Signature(user2, newX25519Key);
+        const newSig = NO_PROOF;
 
         await expect(
           registry.connect(user2).updateKEMKey(agentId, newX25519Key, newSig)

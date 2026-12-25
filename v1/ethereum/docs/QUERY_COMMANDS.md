@@ -90,6 +90,7 @@ if(agents.length > 0) {
 }
 
 // 특정 키 조회
+// X25519 키의 keyHash에는 agentId가 들어가므로 공개키에서 계산하지 말고 keyHashes에서 읽는다
 const keyHash = agent.keyHashes[0]
 const keyInfo = await registry.getKey(keyHash)
 console.log("Key type:", keyInfo.keyType) // 0=ECDSA, 1=Ed25519, 2=X25519
@@ -208,7 +209,18 @@ console.log("Stake:", ethers.formatEther(stake), "ETH")
 // 전역 stake 요구사항
 const requiredStake = await registry.registrationStake()
 console.log("Required Stake:", ethers.formatEther(requiredStake), "ETH")
+
+// 아직 등록에 쓰지 않은 예치금
+const deposit = await registry.commitmentDeposits(ownerAddress)
+console.log("Deposit:", ethers.formatEther(deposit), "ETH")
+
+// 소유자가 닫은 에이전트인지 확인
+console.log("Closed:", await registry.agentClosed(agentId))
 ```
+
+`agentStakes`는 에이전트를 등록할 때까지 낸 금액이며, 그 뒤에 `registrationStake`가 바뀌어도 그대로다. 소유자가
+`closeAgent`로 에이전트를 닫으면 stake를 돌려받고 이 값은 0이 된다. stake 없이 등록한 에이전트도 0이므로, 닫혔는지는
+`agentClosed`로 확인한다.
 
 ### Reputation 정보 조회
 ```javascript
