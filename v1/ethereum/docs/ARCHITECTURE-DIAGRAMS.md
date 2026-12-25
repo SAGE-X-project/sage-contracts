@@ -812,7 +812,7 @@ activations, agent updates and new keys. `revokeKey`, deactivations, operator ap
 ┌─────────────────────────────────────────────────────────┐
 │  Runtime Sizes in Bytes (limit: 24,576 per contract)    │
 │                                                         │
-│  AgentCardRegistry.sol:             22,954              │
+│  AgentCardRegistry.sol:             23,041              │
 │    (includes AgentCardStorage.sol)                      │
 │  AgentCardVerifyHook.sol:            3,776              │
 │  Ed25519Verifier.sol:                9,247              │

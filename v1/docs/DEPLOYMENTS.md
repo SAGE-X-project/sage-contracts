@@ -119,9 +119,9 @@ Measured with Hardhat (solc 0.8.20, shanghai, 200 optimizer runs):
 
 | Item | Value | Limit |
 |---|---|---|
-| `AgentCardRegistry` / `AgentCardVerifyHook` runtime size | 22,954 / 3,776 bytes | 24,576 (EIP-170) |
+| `AgentCardRegistry` / `AgentCardVerifyHook` runtime size | 23,041 / 3,776 bytes | 24,576 (EIP-170) |
 | `Ed25519Verifier` runtime size | 9,247 bytes | 24,576 (EIP-170) |
-| Deployment, registry / verifier / hook | about 5.15M / 2.05M / 0.90M gas | 16,777,216 (EIP-7825) |
+| Deployment, registry / verifier / hook | about 5.17M / 2.05M / 0.90M gas | 16,777,216 (EIP-7825) |
 | `commitRegistration`, first of an account / `withdrawDeposit` | about 144,000 / 42,000 gas | same |
 | Registration with 1 secp256k1 key, DID of 60 / 256 bytes | about 0.84M / 1.05M gas | same |
 | Registration with 1 Ed25519 key | about 1.25M gas | same |
