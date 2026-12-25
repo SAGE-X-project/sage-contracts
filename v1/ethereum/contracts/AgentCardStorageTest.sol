@@ -19,7 +19,7 @@ import "./AgentCardStorage.sol";
  * to the abstract AgentCardStorage contract. It implements minimal functionality
  * to verify that the storage layer data structures are correctly defined.
  *
- * @custom:security-contact security@sage.com
+ * @custom:security-contact https://github.com/SAGE-X-project/sage/security/advisories/new
  */
 contract AgentCardStorageTest is AgentCardStorage {
     // ============ Getters for Internal Mappings ============

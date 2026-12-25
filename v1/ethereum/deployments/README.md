@@ -31,61 +31,72 @@ This directory stores deployment information for AgentCard contracts across mult
 ## File Naming Convention
 
 ```
-{network}-{contract}-{timestamp}.json
+{network}-{kind}-{timestamp}.json   record of one run
+{network}-latest.json               the latest complete record of kind agentcard
+{network}-{kind}-latest.json        the latest complete record of kind erc8004 or governance
 ```
+
+`scripts/deploy-agentcard.js` writes a record of kind `agentcard`, `scripts/deploy-erc8004.js` one of kind `erc8004`, and
+`scripts/deploy-all-contracts.js` one of each kind.
 
 **Examples:**
-- `ethereum-mainnet-AgentCardRegistry-1729123456789.json`
-- `kaia-kairos-AgentCardRegistry-1729123456789.json`
-- `bsc-mainnet-AgentCardRegistry-1729123456789.json`
-
-## Latest Deployment Files
-
-Each network maintains a symlink or copy to the latest deployment:
-
-```
-{network}-latest.json
-```
-
-**Examples:**
-- `ethereum-mainnet-latest.json`
+- `ethereum-mainnet-agentcard-1729123456789.json`
 - `kaia-kairos-latest.json`
+
+Git ignores these files. Enter a public deployment in `v1/docs/DEPLOYMENTS.md` as well.
+
+## Incomplete Records
+
+A run writes its record before each transaction, with the address that the nonce of the sender gives, and adds the hash
+of the transaction as soon as the node has answered. `complete` becomes `true` only at the end. A record with
+`"complete": false` is of a run that stopped half way: some of its contracts may be on the chain. A new deployment to the
+network prints it and stops until you have moved the file out of this folder.
+
+`deploy-all-contracts.js` finishes one kind before it starts the next, so an incomplete record of kind `erc8004` leaves
+the AgentCard deployment complete. Deploy only the ERC-8004 registries again then, with `scripts/deploy-erc8004.js`;
+`deploy-all-contracts.js` would deploy a second AgentCard registry.
 
 ## Deployment File Structure
 
 ```json
 {
   "network": "ethereum-mainnet",
-  "chainId": 1,
+  "chainId": "1",
+  "kind": "agentcard",
+  "complete": true,
   "timestamp": 1729123456789,
+  "deployedAt": "2024-10-17T00:04:16.789Z",
+  "source": { "commit": "<git commit of the sources>", "modified": false, "published": true },
   "contracts": {
     "AgentCardRegistry": {
       "address": "0x...",
       "deployer": "0x...",
-      "blockNumber": 12345680,
-      "transactionHash": "0x...",
+      "nonce": 2,
       "constructorArgs": ["<AgentCardVerifyHook>", "<Ed25519Verifier>"],
-      "verified": true
-    },
-    "AgentCardVerifyHook": {
-      "address": "0x...",
-      "deployer": "0x...",
-      "blockNumber": 12345678,
+      "build": {
+        "compiler": "0.8.20+commit.a1b79de6",
+        "settings": { "evmVersion": "shanghai", "optimizer": { "enabled": true, "runs": 200 }, "viaIR": false },
+        "inputHash": "<SHA-256 of the complete compiler input>"
+      },
+      "verified": false,
       "transactionHash": "0x...",
-      "constructorArgs": [],
-      "verified": true
+      "blockNumber": 12345680,
+      "gasUsed": "5147638"
     },
-    "Ed25519Verifier": {
-      "address": "0x...",
-      "deployer": "0x...",
-      "blockNumber": 12345679,
-      "transactionHash": "0x...",
-      "constructorArgs": [],
-      "verified": true
-    }
+    "AgentCardVerifyHook": { "constructorArgs": [], "...": "as above" },
+    "Ed25519Verifier": { "constructorArgs": [], "...": "as above" }
+  },
+  "owners": {
+    "AgentCardRegistry": { "owner": "0x...", "pendingOwner": "0x..." },
+    "AgentCardVerifyHook": { "owner": "0x...", "pendingOwner": "0x..." }
   }
 }
 ```
+
+`build` comes from the build info of the contract. `inputHash` covers all sources that were compiled together with it,
+those from `node_modules` included, and the settings, of which the example shows a part.
+
+`scripts/verify-agentcard.js` sets `verified`, or `verificationError` with the reason.
 
 ## Network Configuration
 
@@ -166,7 +177,7 @@ npm run deploy:ethereum:sepolia
 
 # Kaia
 npm run deploy:kaia:mainnet
-npm run deploy:kaia:testnet
+npm run deploy:kaia:kairos
 
 # BSC
 npm run deploy:bsc:mainnet
@@ -174,15 +185,15 @@ npm run deploy:bsc:testnet
 
 # Base
 npm run deploy:base:mainnet
-npm run deploy:base:testnet
+npm run deploy:base:sepolia
 
 # Arbitrum
 npm run deploy:arbitrum:mainnet
-npm run deploy:arbitrum:testnet
+npm run deploy:arbitrum:sepolia
 
 # Optimism
 npm run deploy:optimism:mainnet
-npm run deploy:optimism:testnet
+npm run deploy:optimism:sepolia
 ```
 
 ## Environment Variables
@@ -192,41 +203,34 @@ Set the following in `.env` file:
 ```bash
 # Private Keys
 PRIVATE_KEY=your_private_key_for_testnets
-MAINNET_PRIVATE_KEY=your_private_key_for_mainnets
+MAINNET_PRIVATE_KEY=your_private_key_for_mainnets   # all mainnets, Kaia included
 
-# Ethereum
+# RPC URL of each network that you use
 ETHEREUM_MAINNET_RPC_URL=
 ETHEREUM_SEPOLIA_RPC_URL=
-ETHERSCAN_API_KEY=
-
-# Kaia
-KAIA_MAINNET_RPC_URL=
-KAIA_TESTNET_RPC_URL=
-
-# BSC
+KAIA_RPC_URL=
+KAIROS_RPC_URL=
 BSC_MAINNET_RPC_URL=
 BSC_TESTNET_RPC_URL=
-BSCSCAN_API_KEY=
-
-# Base
 BASE_MAINNET_RPC_URL=
 BASE_TESTNET_RPC_URL=
-BASESCAN_API_KEY=
-
-# Arbitrum
 ARBITRUM_MAINNET_RPC_URL=
 ARBITRUM_TESTNET_RPC_URL=
-ARBISCAN_API_KEY=
-
-# Optimism
 OPTIMISM_MAINNET_RPC_URL=
 OPTIMISM_TESTNET_RPC_URL=
-OPTIMISTIC_ETHERSCAN_API_KEY=
+
+# Verification: one key for all explorers of Etherscan. KaiaScan needs none
+ETHERSCAN_API_KEY=
+
+# Optional: the address that registry and hook are offered to
+NEW_OWNER_ADDRESS=
 ```
 
 ## Verification
 
-After deployment, verify contracts on block explorers:
+After deployment, verify contracts on block explorers, in a clean clone of the commit that the record names and after
+`npm ci`. Copy the `-latest.json` of the network into its `deployments/` first. The script compiles all contracts again and
+stops if the compiler input is not the one of the record, for example because a dependency differs.
 
 ```bash
 npm run verify:ethereum:mainnet

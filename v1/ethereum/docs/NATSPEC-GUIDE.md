@@ -117,7 +117,7 @@ error MyError(uint256 value, uint256 expected);
  * 3. Revoked keys cannot be reused
  * 4. Owners can have at most MAX_AGENTS_PER_OWNER agents
  *
- * @custom:security-contact security@sage.network
+ * @custom:security-contact https://github.com/SAGE-X-project/sage/security/advisories/new
  * @custom:audit-status Pending external audit
  */
 ```
@@ -155,7 +155,7 @@ error MyError(uint256 value, uint256 expected);
  * - ARM TrustZone
  * - AWS Nitro Enclaves
  *
- * @custom:security-contact security@sage.network
+ * @custom:security-contact https://github.com/SAGE-X-project/sage/security/advisories/new
  */
 ```
 
@@ -190,7 +190,7 @@ error MyError(uint256 value, uint256 expected);
  * - Maximum validators limit (DoS protection)
  * - Trusted TEE key verification
  *
- * @custom:security-contact security@sage.network
+ * @custom:security-contact https://github.com/SAGE-X-project/sage/security/advisories/new
  */
 ```
 
@@ -395,7 +395,7 @@ event ValidationFinalized(
  *
  * Fields:
  * - agentId: Unique identifier (keccak256 of DID)
- * - did: Decentralized identifier (e.g., "did:sage:alice")
+ * - did: Decentralized identifier (e.g., "did:sage:ethereum:alice")
  * - owner: Address that controls this agent
  * - name: Human-readable name
  * - description: Agent description/purpose

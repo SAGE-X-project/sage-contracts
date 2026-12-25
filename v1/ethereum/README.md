@@ -12,7 +12,7 @@ This directory contains the AgentCard smart contracts for SAGE (Secure Agent Gua
 - **Multi-Chain Support**: Deployable on 12 EVM-compatible networks
 - **Multi-Key Architecture**: Support for ECDSA, Ed25519, and X25519 keys
 - **Commit-Reveal Pattern**: Front-running protection for agent registration
-- **Comprehensive Testing**: 275 passing tests across 6 test phases
+- **Testing**: Unit, integration, access and stake tests; see [Test Coverage](#test-coverage)
 
 ## Architecture
 
@@ -40,17 +40,30 @@ The core contract that implements both SAGE-specific functionality and ERC-8004 
 - **Commit-Reveal Registration**: Two-phase registration to prevent front-running
 - **Multi-Key Support**: Up to 10 keys per agent (ECDSA, Ed25519, X25519)
 - **Key Management**: Add, revoke, and rotate keys
-- **Agent Lifecycle**: Activation, updates, and deactivation
-- **Security Features**: Pausable, reentrancy protection, two-step ownership
+- **Agent Lifecycle**: Activation, updates, and deactivation. Anyone can complete the first activation after the
+  delay; after a deactivation only the owner or an approved operator can activate the agent
+- **Deposit and Stake**: The ether sent with a commitment becomes the stake of the agent. The account that paid gets it
+  back with `withdrawDeposit` before the registration, or with `closeAgent` from an inactive agent 30 days or more after
+  the registration. `closeAgent` ends the agent for good; nobody can change or activate it afterwards. A deactivation
+  moves no ether and can be undone. An account that cannot receive ether loses its deposit and its stake
+- **Security Features**: Pausable, reentrancy protection, two-step ownership. A pause stops commitments,
+  registrations, activations, agent updates and new keys, but not `revokeKey`, deactivations, operator approvals and
+  returns of ether
 
 ### AgentCardVerifyHook
 
-Pre-registration validation hook that enforces:
+The registry asks this hook before a registration. The hook refuses
 
-- DID format validation (`did:sage:{chain}:{address}`)
-- Public key format verification
-- Key type validation (ECDSA, Ed25519, X25519)
-- Zero-key prevention
+- a DID that is not in the canonical form `did:sage:ethereum:{identifier}`, with an identifier in the grammar of
+  chapter 06 section 1 and at most 256 bytes
+- an address on its blacklist
+- a key that its records hold for another owner
+- an address with 24 recorded registrations on the same day, unless the address is on its whitelist
+
+Only the owner of the hook writes the lists and the records (`markKeyUsed`). The registry does not write to the hook, so
+without an entry of its owner the last two checks refuse nobody. The hook does not check keys otherwise: the registry checks
+their type, length and proof, refuses used keys and limits the commitments of an account to 24 a day. The owner of the
+registry can replace the hook with `setVerifyHook`.
 
 ## Supported Networks
 
@@ -105,7 +118,7 @@ MAINNET_PRIVATE_KEY=your_mainnet_private_key_without_0x
 ETHEREUM_SEPOLIA_RPC_URL=https://eth-sepolia.g.alchemy.com/v2/YOUR-KEY
 KAIROS_RPC_URL=https://public-en-kairos.node.kaia.io
 
-# API Keys for Contract Verification
+# API key for contract verification: one key for all explorers of Etherscan
 ETHERSCAN_API_KEY=your_etherscan_api_key
 ```
 
@@ -121,9 +134,37 @@ npm run compile
 npm test
 ```
 
-Expected output: **275 passing tests** -
+All tests must pass.
 
 ## Deployment
+
+The registry cannot be changed after its deployment. Deploy to a public network, and verify, from a clean clone:
+
+```bash
+git clone https://github.com/sage-x-project/sage-contracts.git
+cd sage-contracts/v1/ethereum
+npm ci
+```
+
+`npm ci` installs exactly the dependencies of `package-lock.json`, which are part of the bytecode. The deployment scripts
+compile all contracts again on a public network, also with `--no-compile`, and they stop
+
+- if the RPC URL or the key of the deployer is not in the environment (the scripts never print them), or if the deployer
+  has no balance
+- if the node answers with another chain ID than the one of the network in `hardhat.config.js`
+- if the sources have changes that are not committed, or if no remote-tracking branch contains the commit, on a public
+  network
+- if an earlier deployment to the network did not finish, see [Deployment Records](#deployment-records)
+- if the code on the chain is not the one of the build
+- before the registry, if the Ed25519 verifier refuses a valid signature or accepts an invalid one
+
+The account of the deployer owns the registry and the hook. Set `NEW_OWNER_ADDRESS` to offer both to another account,
+for example a multi-signature wallet. The new owner then has to call `acceptOwnership()` on both contracts; until then
+the deployer stays the owner. `transferOwnership(address)` does the same later.
+
+`scripts/deploy-agentcard.js` (`npm run deploy:<network>`) deploys the three AgentCard contracts.
+`scripts/deploy-all-contracts.js` (`npm run deploy:all:<network>`) does the same and then deploys the ERC-8004 registries
+and the governance contracts, which stay with the deployer.
 
 ### Deploy to Testnet
 
@@ -131,7 +172,7 @@ Expected output: **275 passing tests** -
 
 ```bash
 # Check your balance first
-npm run check-balance
+npm run check-balance -- --network kairos
 
 # Deploy to Kairos
 npm run deploy:kaia:kairos
@@ -179,39 +220,59 @@ npm run deploy:localhost
 
 ## Deployment Output
 
-After successful deployment, you'll see:
+The scripts print address and nonce of a contract before they send its transaction, and the hash of the transaction
+before they wait for it:
 
 ```
-================================================================================
--  Deployment Complete!
-================================================================================
+ Deploying AgentCardRegistry...
+    Address: 0x..., nonce 2
+    Tx: 0x...
+    Block: 3, gas used: 5147638
 
- Summary:
-   Network:              kaia-kairos
-   Chain ID:             1001
-   AgentCardRegistry:    0x...
-   AgentCardVerifyHook:  0x...
-   Total Gas Used:       ~5,000,000
+ Saved: deployments/kaia-kairos-agentcard-1729123456789.json, deployments/kaia-kairos-latest.json
 
--  Next Steps:
-   1. Verify contracts on block explorer
-   2. Run: npx hardhat run scripts/verify-agentcard.js --network kairos
-   3. Test agent registration
+ AgentCard contracts:
+   AgentCardVerifyHook:        0x...
+   Ed25519Verifier:            0x...
+   AgentCardRegistry:          0x...
+   Gas used:                   8099197
+
+ Owners:
+   AgentCardRegistry:          0x...
+   AgentCardVerifyHook:        0x...
 ```
 
-Deployment information is saved in:
-- `deployments/{network}-agentcard-{timestamp}.json` - Timestamped deployment
-- `deployments/{network}-latest.json` - Latest deployment (for verification)
+### Deployment Records
+
+A run writes `deployments/{network}-agentcard-{timestamp}.json` before each transaction and marks it with
+`"complete": true` only after every step has succeeded. Then it also writes `deployments/{network}-latest.json`, which
+the verification reads. [`deployments/README.md`](deployments/README.md) describes the content.
+
+A run that stops half way leaves its record with `"complete": false`. It names every address, also of a transaction whose
+answer was lost. The next deployment to this network prints what the record contains and stops. Look the addresses up on
+the chain, move the file out of `deployments/`, and start again; a run never continues an earlier one. The earlier
+complete record stays as it is, and `verify-agentcard.js` says when a newer deployment did not finish.
+
+Git ignores the records, so enter a public deployment in [`../docs/DEPLOYMENTS.md`](../docs/DEPLOYMENTS.md). Without a
+network, neither from `--network` nor from the environment variable `HARDHAT_NETWORK`, the scripts deploy to a simulated
+network that ends with the script, and save nothing.
 
 ## Deployed Contracts
 
 ### Ethereum Sepolia Testnet
 
 #### AgentCard Contracts
+
+These two contracts are superseded and must not be used with SAGE 0.9.0. The current sources are not deployed yet; see
+[`../docs/DEPLOYMENTS.md`](../docs/DEPLOYMENTS.md).
+
 - **AgentCardRegistry**: [`0xC7eCF7Ad6ee71CB0d94f0eb00F46f1DDf432a808`](https://sepolia.etherscan.io/address/0xC7eCF7Ad6ee71CB0d94f0eb00F46f1DDf432a808)
 - **AgentCardVerifyHook**: [`0xf3be150cd4EC0819bef95890DeeE0B71d9C94F6b`](https://sepolia.etherscan.io/address/0xf3be150cd4EC0819bef95890DeeE0B71d9C94F6b)
 
 #### ERC-8004 Standalone Contracts
+
+ERC8004ValidationRegistry is superseded and to be redeployed.
+
 - **ERC8004IdentityRegistry**: [`0x5B0763c3649eee889966dF478a73e53Df0420C84`](https://sepolia.etherscan.io/address/0x5B0763c3649eee889966dF478a73e53Df0420C84)
 - **ERC8004ReputationRegistry**: [`0xE953B278fd2378BA4987FE07f71575dd3353C9a8`](https://sepolia.etherscan.io/address/0xE953B278fd2378BA4987FE07f71575dd3353C9a8)
 - **ERC8004ValidationRegistry**: [`0x97291e2D3023d166878ed45BBD176F92E5Fda098`](https://sepolia.etherscan.io/address/0x97291e2D3023d166878ed45BBD176F92E5Fda098)
@@ -237,26 +298,28 @@ contracts/ethereum/
 │   └── deprecated/                 - -   Legacy contracts
 │
 ├── scripts/                 # Deployment scripts
-│   ├── deploy-agentcard.js         -  Multi-chain deployment
+│   ├── deploy-agentcard.js         -  AgentCard contracts
+│   ├── deploy-erc8004.js           -  Standalone ERC-8004 registries
+│   ├── deploy-all-contracts.js     -  AgentCard, ERC-8004 and governance contracts
 │   ├── verify-agentcard.js         -  Contract verification
+│   ├── lib/                        -  Networks, build, checks, transactions and records of these scripts
+│   ├── test-deployed-contract.js   -  Registers an agent on a local deployment
 │   ├── check-balance.js            -  Balance checker
 │   ├── flatten-contracts.sh        -  Contract flattening
 │   ├── generate-key-from-mnemonic.js -  Key generation
-│   ├── port-manager.sh             -  Local node management
-│   └── deprecated/                 - -   Legacy scripts
+│   └── port-manager.sh             -  Local node management
 │
 ├── test/                    # Test files
-│   ├── AgentCardRegistry.test.js   -  47 tests
-│   ├── AgentCardStorage.test.js    -  25 tests
-│   ├── AgentCardVerifyHook.test.js -  36 tests
-│   ├── ERC8004InterfaceInRegistry.test.js -  8 tests
-│   ├── FullWorkflow.test.js        -  8 tests
-│   └── deprecated/                 - -   Legacy tests (22 failing - expected)
+│   ├── *.test.js                   -  See Test Coverage below
+│   ├── governance/                 -  Governance tests
+│   ├── helpers/                    -  Keys, proofs, deployment and a failing node for the tests
+│   └── vectors/                    -  Test vectors
 │
 ├── deployments/             # Deployment records
 │   ├── README.md                   -  Multi-chain deployment guide
-│   ├── {network}-latest.json        Latest deployment per network
-│   └── {network}-agentcard-{timestamp}.json  Historical deployments
+│   ├── {network}-latest.json        Latest complete AgentCard deployment
+│   ├── {network}-{kind}-latest.json Same for erc8004 and governance
+│   └── {network}-{kind}-{timestamp}.json  Every run, also an incomplete one
 │
 ├── hardhat.config.js        # Hardhat configuration
 ├── package.json             # NPM scripts and dependencies
@@ -269,7 +332,7 @@ contracts/ethereum/
 
 ```bash
 npm run compile          # Compile contracts
-npm test                 # Run all tests (202 passing)
+npm test                 # Run all tests
 npm run test:kairos      # Run tests on Kairos network
 npm run coverage         # Generate coverage report
 npm run lint             # Lint Solidity code
@@ -329,7 +392,7 @@ npm run node:status       # Check node status
 npm run console           # Open Hardhat console
 npm run console:kairos    # Console on Kairos network
 
-npm run check-balance     # Check deployer balance
+npm run check-balance     # Check deployer balance (add: -- --network <network>)
 npm run flatten           # Flatten contracts for verification
 ```
 
@@ -337,65 +400,71 @@ npm run flatten           # Flatten contracts for verification
 
 ```bash
 npm run clean             # Clean artifacts and cache
-npm run clean:deployments # Remove deployment files
+npm run clean:deployments # Remove the records of the local node
 npm run clean:all         # Clean everything
 npm run clean:deep        # Clean + remove node_modules
 ```
 
 ## Test Coverage
 
-### Test Phases (202 Tests Total)
+### Test Files
 
 | Phase | Test File | Tests | Coverage |
 |-------|-----------|-------|----------|
 | Phase 1 | AgentCardStorage.test.js | 25 | Storage layer, structs, events |
-| Phase 2 | AgentCardVerifyHook.test.js | 36 | DID validation, key verification |
-| Phase 3 | AgentCardRegistry.test.js | 47 | Registration, key mgmt, security |
-| Phase 4 | ERC8004InterfaceInRegistry.test.js | 8 | ERC-8004 compliance |
-| Phase 5 | FullWorkflow.test.js | 8 | Integration workflows |
-| Key proofs | KeyProof.test.js, Ed25519Verifier.test.js | 56 | Proof of possession, revocation, KEM rotation, verdicts of the Go core |
-| Phase 6 | Governance tests | 78 | Multi-sig, TEE keys, timelock, integration |
+| Phase 2 | AgentCardVerifyHook.test.js | 29 | DID form and grammar, lists, records |
+| Phase 3 | AgentCardRegistry.test.js | 63 | Registration, key mgmt, security |
+| Phase 4 | ERC8004InterfaceInRegistry.test.js, ERC8004AccessControl.test.js | 34 | ERC-8004 interface, owners of the standalone registries |
+| Phase 5 | FullWorkflow.test.js | 10 | Integration workflows |
+| Key proofs | KeyProof.test.js, Ed25519Verifier.test.js | 59 | Proof of possession, X25519 keys without one, DID form, revocation, KEM rotation, verdicts of the Go core |
+| Access | RegistryAccess.test.js | 27 | Activation, settings, operators, records of key use, X25519 entries of several agents |
+| Stake | RegistryStake.test.js | 65 | Deposits, deactivation, closing, pause, balance after random sequences of calls |
+| Entry | RegistryEntry.test.js | 25 | Record of changes, closed agents, limits of the delays, settings and their events |
+| Scripts | DeploymentScripts.test.js | 43 | Networks, environment, sources and build, check of the verifier, offers, failing nodes, records, source verification |
+| Phase 6 | Governance tests | 63 | Multi-sig, TEE keys, timelock, integration |
 
 **Phase 6 - Governance Tests:**
 
 | Test File | Tests | Coverage |
 |-----------|-------|----------|
-| SimpleMultiSig.test.js | 23 | Multi-signature proposals and execution |
-| TEEKeyRegistry.test.js | 37 | TEE key registration and attestation |
-| TimelockController.test.js | 30 | Time-locked governance operations |
-| GovernanceIntegration.test.js | 15 | End-to-end governance workflows |
+| SimpleMultiSig.test.js | 15 | Multi-signature proposals and execution |
+| TEEKeyRegistry.test.js | 20 | TEE key registration and attestation |
+| TimelockController.test.js | 18 | Time-locked governance operations |
+| GovernanceIntegration.test.js | 10 | End-to-end governance workflows |
 
-**Total**: 202/202 passing
+**Total**: 443
 
 ### Key Test Areas
 
-- -  Commit-reveal pattern (9 tests)
-- -  Multi-key registration (12 tests)
-- -  Key management (9 tests)
-- -  Agent lifecycle (10 tests)
-- -  Security features (8 tests)
-- -  DID validation (10 tests)
-- -  Key verification (13 tests)
-- -  ERC-8004 interface (8 tests)
-- -  Full workflows (8 tests)
+- Commit-reveal pattern
+- Multi-key registration
+- Key management
+- Agent lifecycle
+- Security features
+- DID validation
+- Key proofs
+- ERC-8004 interface
+- Full workflows
 
 ## Gas Costs
 
-Approximate gas costs on Kaia network:
+Approximate gas costs, measured with Hardhat:
 
 | Operation | Gas Used | Description |
 |-----------|----------|-------------|
-| Deploy Hook | ~1,000,000 | AgentCardVerifyHook deployment |
-| Deploy Ed25519Verifier | ~2,050,000 | Ed25519Verifier deployment |
-| Deploy Registry | ~5,120,000 | AgentCardRegistry deployment |
-| Commit Registration | ~100,000 | Phase 1 commitment |
-| Reveal Registration | ~820,000 | Phase 2 reveal (1 secp256k1 key); ~1,270,000 with 1 Ed25519 key |
-| Add Key | ~360,000 | Add a secp256k1 key; ~825,000 for an Ed25519 key |
-| Revoke Key | ~50,000 | Revoke a key |
-| Update Agent | ~80,000 | Update endpoint/capabilities |
-| Deactivate Agent | ~60,000 | Deactivate agent |
+| Deploy Hook | ~899,000 | AgentCardVerifyHook deployment |
+| Deploy Ed25519Verifier | ~2,052,000 | Ed25519Verifier deployment |
+| Deploy Registry | ~5,148,000 | AgentCardRegistry deployment |
+| Commit Registration | ~144,000 | Phase 1 commitment, first of an account |
+| Withdraw Deposit | ~42,000 | Return the deposit and end the commitment |
+| Reveal Registration | ~836,000 | Phase 2 reveal (1 secp256k1 key); ~1,253,000 with 1 Ed25519 key |
+| Add Key | ~382,000 | Add a secp256k1 key; ~838,000 for an Ed25519 key |
+| Revoke Key | ~64,000 | Revoke a key |
+| Update Agent | ~55,000 | Update endpoint/capabilities |
+| Deactivate Agent | ~63,000 | Deactivate agent |
+| Close Agent | ~73,000 | End an inactive agent and return its stake |
 
-**Total deployment cost**: ~5,000,000 gas
+**Total deployment cost**: ~8,100,000 gas
 
 ## ERC-8004 Compliance
 
@@ -444,14 +513,13 @@ If you're migrating from SageRegistryV2 or SageRegistryV4:
 - -  Pausable functionality
 - -  Two-step ownership transfer
 - -  DID format validation
-- -  Public key validation
-- -  Zero-key prevention
+- -  Public key type and length checks
 - -  Key ownership verification (proof of possession for secp256k1 and Ed25519)
 
 ### Audit Status
 
 - Code review: -  Complete
-- Test coverage: -  202/202 tests passing
+- Test coverage: see [Test Coverage](#test-coverage)
 - Security audit:  Pending external audit
 
 **Important**: Use testnets for initial deployment and testing. Deploy to mainnet only after thorough testing.
@@ -468,14 +536,17 @@ npm run check-balance
 cat hardhat.config.js | grep -A 10 "kairos:"
 
 # Check .env file
-cat .env | grep PRIVATE_KEY
+grep -c '^PRIVATE_KEY=.' .env   # 1 if the key is set; does not print it
 ```
 
 ### Verification Fails
 
 ```bash
 # Ensure correct API key
-cat .env | grep ETHERSCAN_API_KEY
+grep -c '^ETHERSCAN_API_KEY=.' .env   # 1 if the key is set; does not print it
+
+# Use the commit that the record of the deployment names
+grep -A 2 '"source"' deployments/kaia-kairos-latest.json
 
 # Wait 1-2 minutes after deployment
 # Block explorers need time to index the contract
@@ -502,9 +573,8 @@ npm test -- --grep "AgentCard"
 
 ### Documentation
 
-- [ERC-8004 Standard](../erc-8004/README.md)
+- [ERC-8004 Contracts](contracts/erc-8004/standalone/README.md)
 - [Deployment Guide](deployments/README.md)
-- [Test Verification Matrix](VERIFICATION_MATRIX.md)
 - [Main Contracts README](../README.md)
 
 ### Network Faucets

@@ -1,217 +1,119 @@
 // SPDX-License-Identifier: MIT
-import hre from 'hardhat';
-import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
-import { newSecp256k1Key } from '../test/helpers/keyProof.js';
+/**
+ * Registers an agent with three keys on the AgentCard contracts of a local Hardhat node and checks what the
+ * contracts store. The waiting times are skipped by moving the clock of the node, so the script takes seconds and
+ * runs only on a local node.
+ *
+ * Usage:
+ *   npx hardhat run scripts/deploy-agentcard.js --network localhost
+ *   npx hardhat run scripts/test-deployed-contract.js --network localhost
+ */
+import assert from 'node:assert/strict';
+import { network } from 'hardhat';
+import { keyId, newEd25519Key, newSecp256k1Key, newX25519Key } from '../test/helpers/keyProof.js';
+import { identifyNetwork } from './lib/networks.js';
+import { loadRecord } from './lib/records.js';
+import { describeError } from './lib/secrets.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const COMMIT_DELAY = 60;
 
-async function main() {
-  console.log('\n Testing Deployed AgentCard Contracts');
-  console.log('================================================================================\n');
-
-  // Load deployment info
-  const deploymentPath = path.join(__dirname, '..', 'deployments', 'localhost-latest.json');
-  if (!fs.existsSync(deploymentPath)) {
-    console.error(' No deployment found. Run deploy-agentcard.js first.');
-    process.exit(1);
-  }
-
-  const deployment = JSON.parse(fs.readFileSync(deploymentPath, 'utf8'));
-  const registryAddress = deployment.contracts.AgentCardRegistry.address;
-  const hookAddress = deployment.contracts.AgentCardVerifyHook.address;
-
-  console.log(' Deployment Info:');
-  console.log(`   Network: ${deployment.network}`);
-  console.log(`   Chain ID: ${deployment.chainId}`);
-  console.log(`   Registry: ${registryAddress}`);
-  console.log(`   Hook: ${hookAddress}\n`);
-
-  // Connect to network (Hardhat 3.x)
-  const network = await hre.network.connect();
-  const [deployer, user1, user2] = await network.ethers.getSigners();
-
-  console.log(' Test Accounts:');
-  console.log(`   Deployer: ${deployer.address}`);
-  console.log(`   User1: ${user1.address}`);
-  console.log(`   User2: ${user2.address}\n`);
-
-  // Get contract instances
-  const AgentCardRegistry = await network.ethers.getContractFactory('AgentCardRegistry');
-  const registry = AgentCardRegistry.attach(registryAddress);
-
-  console.log('================================================================================');
-  console.log('TEST 1: 컨트랙트 설정 확인');
-  console.log('================================================================================\n');
-
-  const owner = await registry.owner();
-  const hookAddr = await registry.verifyHook();
-  const minStake = await registry.registrationStake();
-
-  console.log(' Owner:', owner);
-  console.log(' Hook Address:', hookAddr);
-  console.log(' Min Stake:', network.ethers.formatEther(minStake), 'ETH\n');
-
-  if (hookAddr !== hookAddress) {
-    console.error(' Hook address mismatch!');
-    process.exit(1);
-  }
-
-  console.log('================================================================================');
-  console.log('TEST 2: Agent 등록 (Commit-Reveal 패턴)');
-  console.log('================================================================================\n');
-
-  // Generate an agent key (65-byte uncompressed secp256k1 public key)
-  const agentKey = newSecp256k1Key();
-  const publicKey = agentKey.publicKey;
-  // Use timestamp to create unique DID for each test run
-  const uniqueId = `${user1.address.toLowerCase()}_${Date.now()}`;
-  const agentDID = `did:sage:ethereum:${uniqueId}`;
-
-  console.log(' Generated Test Key:');
-  console.log(`   Public Key: ${publicKey.slice(0, 22)}...`);
-  console.log(`   Agent Owner: ${user1.address}`);
-  console.log(`   Agent DID: ${agentDID}\n`);
-
-  // Step 1: Commit
-  const salt = network.ethers.randomBytes(32);
-  const chainId = await network.ethers.provider.getNetwork().then((n) => n.chainId);
-
-  // Calculate commitment hash matching contract: keccak256(abi.encode(did, keys, owner, salt, chainId))
-  const abiCoder = network.ethers.AbiCoder.defaultAbiCoder();
-  const encoded = abiCoder.encode(
-    ['string', 'bytes[]', 'address', 'bytes32', 'uint256'],
-    [agentDID, [publicKey], user1.address, salt, chainId]
-  );
-  const commitHash = network.ethers.keccak256(encoded);
-
-  console.log(' Step 1: Commit');
-  const commitTx = await registry.connect(user1).commitRegistration(commitHash, { value: minStake });
-  await commitTx.wait();
-  console.log('    Commitment recorded');
-  console.log(`    Tx: ${commitTx.hash}\n`);
-
-  // Wait for commit delay (1 minute in production, but we'll test immediately for demo)
-  console.log(' Waiting 61 seconds for commit delay...');
-  console.log('    (This is a security feature - commit-reveal pattern prevents front-running)');
-
-  // Show progress during wait
-  for (let i = 0; i < 61; i++) {
-    process.stdout.write(`\r    Progress: ${i + 1}/61 seconds elapsed...`);
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-  }
-  console.log('\n');
-
-  // Step 2: Reveal
-  console.log('\n Step 2: Reveal and Register');
-
-  // Proof of possession: the agent key signs SHA-256("SAGE-PoP:" || DID || ":" || hex(publicKey))
-  const signature = agentKey.prove(agentDID);
-
-  const params = {
-    did: agentDID,
-    name: 'Test Agent',
-    description: 'Test agent for local deployment testing',
-    endpoint: 'https://agent.example.com',
-    capabilities: 'authentication,encryption',
-    keys: [publicKey],
-    keyTypes: [0], // ECDSA
-    signatures: [signature],
-    salt: salt,
-  };
-
-  const revealTx = await registry.connect(user1).registerAgentWithParams(params);
-  const revealReceipt = await revealTx.wait();
-  console.log('    Agent registered successfully');
-  console.log(`    Tx: ${revealTx.hash}`);
-  console.log(`    Gas Used: ${revealReceipt.gasUsed.toString()}\n`);
-
-  console.log('================================================================================');
-  console.log('TEST 3: Agent 정보 조회');
-  console.log('================================================================================\n');
-
-  // Get agent by DID
-  const agentInfo = await registry.getAgentByDID(agentDID);
-  console.log(' Agent Info Retrieved:');
-  console.log(`   DID: ${agentInfo.did}`);
-  console.log(`   Owner: ${agentInfo.owner}`);
-  console.log(`   Endpoint: ${agentInfo.endpoint}`);
-  console.log(`   Capabilities: ${agentInfo.capabilities}`);
-  console.log(`   Active: ${agentInfo.active}`);
-  console.log(`   Keys Count: ${agentInfo.keys.length}`);
-  console.log(`   Created At: ${new Date(Number(agentInfo.createdAt) * 1000).toISOString()}\n`);
-
-  // Verify key
-  const storedKey = agentInfo.keys[0];
-  console.log(' Stored Key Info:');
-  console.log(`   Type: ${storedKey.keyType === 0n ? 'ECDSA' : 'Unknown'}`);
-  console.log(`   Public Key: ${storedKey.publicKey.slice(0, 22)}...`);
-  console.log(`   Added At: ${new Date(Number(storedKey.addedAt) * 1000).toISOString()}\n`);
-
-  console.log('================================================================================');
-  console.log('TEST 4: Agent 활성화 (Time-lock 후)');
-  console.log('================================================================================\n');
-
-  // Get agentId for activation
-  const agentId = await registry.didToAgentId(agentDID);
-
-  const activationDelay = await registry.activationDelay();
-  const delaySeconds = Number(activationDelay);
-  console.log(` Activation Delay: ${delaySeconds} seconds`);
-  console.log('   Waiting for activation delay...');
-  console.log('    (This is a security feature - prevents immediate activation)');
-
-  // Show progress during wait
-  for (let i = 0; i < delaySeconds + 1; i++) {
-    process.stdout.write(`\r    Progress: ${i + 1}/${delaySeconds + 1} seconds elapsed...`);
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-  }
-  console.log('\n');
-
-  const activateTx = await registry.activateAgent(agentId);
-  await activateTx.wait();
-  console.log('    Agent activated successfully');
-  console.log(`    Tx: ${activateTx.hash}\n`);
-
-  const activeAgent = await registry.getAgentByDID(agentDID);
-  console.log(` Agent Active Status: ${activeAgent.active}\n`);
-
-  console.log('================================================================================');
-  console.log('TEST 5: ERC-8004 인터페이스 테스트');
-  console.log('================================================================================\n');
-
-  // Test ERC-8004 functions
-  const isActive = await registry.isAgentActive(agentDID);
-  console.log(` isAgentActive(): ${isActive}`);
-
-  const resolvedAgent = await registry.resolveAgent(agentDID);
-  console.log(` resolveAgent():`);
-  console.log(`   DID: ${resolvedAgent[0]}`);
-  console.log(`   Owner: ${resolvedAgent[1]}`);
-  console.log(`   Endpoint: ${resolvedAgent[2]}\n`);
-
-  const agentByAddress = await registry.resolveAgentByAddress(user1.address);
-  console.log(` resolveAgentByAddress():`);
-  console.log(`   DID: ${agentByAddress[0]}`);
-  console.log(`   Endpoint: ${agentByAddress[2]}\n`);
-
-  console.log('================================================================================');
-  console.log(' All Tests Passed!');
-  console.log('================================================================================\n');
-
-  console.log(' Summary:');
-  console.log(`    Contract configuration verified`);
-  console.log(`    Agent registration (commit-reveal) successful`);
-  console.log(`    Agent information retrieval working`);
-  console.log(`    Agent activation successful`);
-  console.log(`    ERC-8004 interface compliant\n`);
+async function moveClock(provider, seconds) {
+  await provider.request({ method: 'evm_increaseTime', params: [seconds] });
+  await provider.request({ method: 'evm_mine', params: [] });
 }
 
-main()
-  .then(() => process.exit(0))
-  .catch((error) => {
-    console.error('\n Test failed:', error);
-    process.exit(1);
-  });
+async function checkConfiguration(ethers, registry, record) {
+  assert.equal(await registry.verifyHook(), record.contracts.AgentCardVerifyHook.address, 'hook');
+  assert.equal(await registry.ed25519Verifier(), record.contracts.Ed25519Verifier.address, 'Ed25519 verifier');
+  console.log(` Owner: ${await registry.owner()}`);
+  console.log(` Registration stake: ${ethers.formatEther(await registry.registrationStake())} ETH`);
+}
+
+async function registerAgent({ ethers, provider }, registry, account) {
+  const { chainId } = await ethers.provider.getNetwork();
+  const did = `did:sage:ethereum:${account.address.toLowerCase()}_${Date.now()}`;
+  const keys = [newSecp256k1Key(), newEd25519Key(), newX25519Key()];
+  const publicKeys = keys.map((key) => key.publicKey);
+  const salt = ethers.hexlify(ethers.randomBytes(32));
+  const commitment = ethers.keccak256(
+    ethers.AbiCoder.defaultAbiCoder().encode(
+      ['string', 'bytes[]', 'address', 'bytes32', 'uint256'],
+      [did, publicKeys, account.address, salt, chainId]
+    )
+  );
+
+  const stake = await registry.registrationStake();
+  await (await registry.connect(account).commitRegistration(commitment, { value: stake })).wait();
+  assert.equal(await registry.commitmentDeposits(account.address), stake, 'deposit');
+  await moveClock(provider, COMMIT_DELAY);
+
+  const params = {
+    did,
+    name: 'Test Agent',
+    description: 'Agent of scripts/test-deployed-contract.js',
+    endpoint: 'https://agent.example.com',
+    capabilities: '["authentication","encryption"]',
+    keys: publicKeys,
+    keyTypes: keys.map((key) => key.type),
+    signatures: keys.map((key) => key.proof ?? key.prove(did)),
+    salt
+  };
+  const receipt = await (await registry.connect(account).registerAgentWithParams(params)).wait();
+  console.log(` Registered ${did}, gas used: ${receipt.gasUsed}`);
+  return { did, keys, stake };
+}
+
+async function checkAgent(registry, account, { did, keys, stake }) {
+  const agentId = await registry.didToAgentId(did);
+  const agent = await registry.getAgentByDID(did);
+  assert.equal(agent.did, did, 'DID');
+  assert.equal(agent.owner, account.address, 'owner');
+  assert.equal(agent.active, false, 'inactive before the activation');
+  assert.equal(agent.kemPublicKey, keys[2].publicKey, 'X25519 key');
+  assert.deepEqual([...agent.keyHashes], keys.map((key) => keyId(agentId, key.type, key.publicKey)), 'key hashes');
+  for (const [index, key] of keys.entries()) {
+    const stored = await registry.getKey(agent.keyHashes[index]);
+    assert.equal(stored.keyData, key.publicKey, `key ${index}`);
+    assert.equal(Number(stored.keyType), key.type, `type of key ${index}`);
+    assert.equal(stored.verified, true, `state of key ${index}`);
+  }
+  assert.equal(await registry.agentStakes(agentId), stake, 'stake');
+  assert.equal(await registry.commitmentDeposits(account.address), 0n, 'deposit after the registration');
+  console.log(` Stored: ${agent.keyHashes.length} keys, registered at ${new Date(Number(agent.registeredAt) * 1000).toISOString()}`);
+  return agentId;
+}
+
+async function checkActivation({ provider }, registry, account, agentId, did) {
+  await moveClock(provider, Number(await registry.activationDelay()));
+  await (await registry.connect(account).activateAgent(agentId)).wait();
+  assert.equal(await registry.isAgentActive(did), true, 'active after the activation');
+  const resolved = await registry.resolveAgent(did);
+  assert.equal(resolved.agentAddress, account.address, 'address of the resolved agent');
+  console.log(' Activated and resolved by its DID');
+}
+
+async function main() {
+  console.log('\n Test of the deployed AgentCard contracts\n');
+  const connection = await network.create();
+  const entry = await identifyNetwork(connection);
+  if (!entry.local || entry.inProcess) throw new Error('This script needs a local node: --network localhost');
+
+  const { ethers } = connection;
+  const record = loadRecord(entry);
+  const registry = await ethers.getContractAt('AgentCardRegistry', record.contracts.AgentCardRegistry.address);
+  const [, account] = await ethers.getSigners();
+
+  await checkConfiguration(ethers, registry, record);
+  const agent = await registerAgent(connection, registry, account);
+  const agentId = await checkAgent(registry, account, agent);
+  await checkActivation(connection, registry, account, agentId, agent.did);
+  console.log('\n All checks passed.\n');
+  await connection.close();
+}
+
+try {
+  await main();
+} catch (error) {
+  console.error(`\n Test failed: ${describeError(error)}`);
+  process.exitCode = 1;
+}

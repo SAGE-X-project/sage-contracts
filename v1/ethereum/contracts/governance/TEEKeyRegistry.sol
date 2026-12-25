@@ -232,7 +232,7 @@ import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
  * }
  * ```
  *
- * @custom:security-contact security@sage.com
+ * @custom:security-contact https://github.com/SAGE-X-project/sage/security/advisories/new
  * @custom:audit-status Phase 7.5 - Governance implementation complete, pending external audit
  * @custom:version 1.0.0
  * @custom:governance Community-driven with emergency controls

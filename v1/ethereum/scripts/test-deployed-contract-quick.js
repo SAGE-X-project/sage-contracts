@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Quick test version - skips time delays for faster testing
+// Quick test version - reads the configuration and sends no transaction
 import hre from 'hardhat';
 import fs from 'fs';
 import path from 'path';
@@ -11,8 +11,7 @@ const __dirname = path.dirname(__filename);
 async function main() {
   console.log('\n Quick Test for Deployed AgentCard Contracts');
   console.log('================================================================================');
-  console.log(' Note: This version skips time-lock delays for faster testing');
-  console.log(' Use test-deployed-contract.js for full security feature testing\n');
+  console.log(' Note: This version only reads; test-deployed-contract.js also registers an agent\n');
   console.log('================================================================================\n');
 
   // Load deployment info
@@ -34,7 +33,7 @@ async function main() {
   console.log(`   Hook: ${hookAddress}\n`);
 
   // Connect to network (Hardhat 3.x)
-  const network = await hre.network.connect();
+  const network = await hre.network.create();
   const [deployer, user1, user2] = await network.ethers.getSigners();
 
   console.log(' Test Accounts:');
@@ -72,24 +71,22 @@ async function main() {
   console.log('TEST 2: Read-Only Functions (No Registration)');
   console.log('================================================================================\n');
 
-  try {
-    // Try to get non-existent agent
-    const testDID = `did:sage:ethereum:test_${Date.now()}`;
-    await registry.getAgentByDID(testDID);
-    console.log(' FAIL: Should have reverted for non-existent agent');
-  } catch (error) {
-    console.log(' PASS: Correctly reverts for non-existent agent');
+  // An unknown DID gives an empty entry
+  const unknown = await registry.getAgentByDID(`did:sage:ethereum:test_${Date.now()}`);
+  if (unknown.owner !== network.ethers.ZeroAddress) {
+    console.error(' ERROR: An unknown DID has an owner!');
+    process.exit(1);
   }
+  console.log(' PASS: An unknown DID gives an empty entry');
 
   // Test ERC-8004 interface
-  const testAddress = user1.address;
   const isActive = await registry.isAgentActive(`did:sage:ethereum:test_123`).catch(() => false);
   console.log(` PASS: isAgentActive() callable (returned: ${isActive})`);
 
   console.log('\n Quick test completed successfully!');
   console.log('\n For full integration testing with registration:');
   console.log('   npx hardhat run scripts/test-deployed-contract.js --network localhost');
-  console.log('   (Warning: Takes ~2 minutes due to security time-locks)\n');
+  console.log('   (Moves the clock of the local node forward)\n');
 }
 
 main()

@@ -1,244 +1,60 @@
-import hre from "hardhat";
-import { network } from "hardhat";
-import fs from "fs";
-import path from "path";
-import { fileURLToPath } from "url";
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
+// SPDX-License-Identifier: MIT
 /**
- * AgentCard Contract Verification Script
- *
- * Verifies deployed AgentCard contracts on block explorers
+ * Source verification of the latest AgentCard deployment on the block explorer of the network
  *
  * Usage:
  *   npx hardhat run scripts/verify-agentcard.js --network <network>
  *
- * Example:
- *   npx hardhat run scripts/verify-agentcard.js --network kairos
+ * Reads deployments/<network>-latest.json, the latest complete record of scripts/deploy-agentcard.js or
+ * scripts/deploy-all-contracts.js. Run it in a clean clone of the commit that the record names, after npm ci: the script
+ * compiles all contracts again and stops if the compiler input is not the one of the deployment.
  *
- * Prerequisites:
- * - Contracts must be deployed (deploy-agentcard.js)
- * - API keys configured in .env (ETHERSCAN_API_KEY, etc.)
+ * Environment (.env is read as well), see scripts/lib/networks.js for the names of each network:
+ *   <network>_RPC_URL   RPC URL
+ *   ETHERSCAN_API_KEY   one key for all explorers of Etherscan; KaiaScan reads KAIA_API_KEY or KAIROS_API_KEY
  */
-
-// Network name mapping (same as deploy script)
-const NETWORK_NAME_MAP = {
-  mainnet: 'ethereum-mainnet',
-  sepolia: 'ethereum-sepolia',
-  cypress: 'kaia-mainnet',
-  kaia: 'kaia-mainnet',
-  kairos: 'kaia-kairos',
-  bsc: 'bsc-mainnet',
-  bscTestnet: 'bsc-testnet',
-  base: 'base-mainnet',
-  baseSepolia: 'base-sepolia',
-  arbitrumOne: 'arbitrum-mainnet',
-  arbitrum: 'arbitrum-mainnet',
-  arbitrumSepolia: 'arbitrum-sepolia',
-  optimism: 'optimism-mainnet',
-  optimisticEthereum: 'optimism-mainnet',
-  optimismSepolia: 'optimism-sepolia',
-  localhost: 'localhost',
-  hardhat: 'hardhat'
-};
+import hre from 'hardhat';
+import { verifyContract } from '@nomicfoundation/hardhat-verify/verify';
+import { verificationPlan, verifyContracts } from './lib/agentcard.js';
+import { rebuild, requireSameBuild } from './lib/build.js';
+import { explorerUrl, identifyNetwork, networkEntry, prepareVerifyEnvironment } from './lib/networks.js';
+import { loadRecord, saveRecord } from './lib/records.js';
+import { describeError } from './lib/secrets.js';
 
 async function main() {
-  console.log("\n AgentCard Contract Verification");
-  console.log("=".repeat(80));
-
-  const networkName = hre.network.name;
-  const deploymentNetworkName = NETWORK_NAME_MAP[networkName] || networkName;
-
-  console.log(` Network: ${networkName}`);
-  console.log(` Deployment ID: ${deploymentNetworkName}`);
-
-  // Skip verification for local networks
-  if (networkName === 'localhost' || networkName === 'hardhat') {
-    console.log("\n  Skipping verification for local network");
-    console.log("   Local networks don't have block explorers");
-    process.exit(0);
+  console.log(`\n AgentCard Contract Verification\n${'='.repeat(80)}`);
+  const selected = networkEntry(hre.globalOptions.network ?? 'default');
+  if (selected.local) {
+    console.log(` "${selected.name}" is a local network and has no block explorer. Nothing to verify.`);
+    return;
   }
+  // The checks that need no node come first
+  const record = loadRecord(selected);
+  const plan = verificationPlan(selected, record);
+  prepareVerifyEnvironment(selected);
+  console.log(` Network: ${selected.name} (${selected.id}, chain ID ${selected.chainId})`);
+  console.log(` Deployed at: ${record.deployedAt}, commit ${record.source.commit}`);
+  console.log(' Compiling all contracts again...');
+  await rebuild(hre);
+  await requireSameBuild(hre, record);
 
-  // Load deployment info
-  const deploymentPath = path.join(__dirname, "../deployments");
-  const latestFileName = `${deploymentNetworkName}-latest.json`;
-  const latestFilePath = path.join(deploymentPath, latestFileName);
+  const connection = await hre.network.create();
+  await identifyNetwork(connection);
+  await connection.close();
 
-  if (!fs.existsSync(latestFilePath)) {
-    console.error(`\n Error: Deployment file not found: ${latestFileName}`);
-    console.error("   Please deploy contracts first using:");
-    console.error(`   npx hardhat run scripts/deploy-agentcard.js --network ${networkName}`);
-    process.exit(1);
+  const result = await verifyContracts(record, plan, (args) => verifyContract(args, hre), console.log);
+  saveRecord(result);
+
+  console.log('\n Summary:');
+  for (const [name, { address, verified }] of Object.entries(result.contracts)) {
+    console.log(`   ${`${name}:`.padEnd(21)} ${verified ? 'verified' : 'NOT verified'}  ${explorerUrl(selected, address)}`);
   }
-
-  const deploymentInfo = JSON.parse(fs.readFileSync(latestFilePath, 'utf8'));
-  console.log(` Loaded deployment from: ${latestFileName}`);
-  console.log(`   Deployed at: ${deploymentInfo.deployedAt}`);
-
-  console.log("=".repeat(80));
-
-  // Verify AgentCardRegistry
-  console.log("\n [1/3] Verifying AgentCardRegistry...");
-  const registryAddress = deploymentInfo.contracts.AgentCardRegistry.address;
-  const hookAddress = deploymentInfo.contracts.AgentCardVerifyHook.address;
-  const verifierAddress = deploymentInfo.contracts.Ed25519Verifier?.address;
-  if (!verifierAddress) {
-    console.error(`\n Error: ${latestFileName} has no Ed25519Verifier.`);
-    console.error("   It records a deployment of older sources; verify that one from the commit it was deployed from.");
-    process.exit(1);
-  }
-  console.log(`   Address: ${registryAddress}`);
-  console.log(`   Constructor args (hook, Ed25519 verifier): ${hookAddress}, ${verifierAddress}`);
-
-  try {
-    await hre.run("verify:verify", {
-      address: registryAddress,
-      constructorArguments: [hookAddress, verifierAddress],
-      contract: "contracts/AgentCardRegistry.sol:AgentCardRegistry"
-    });
-
-    console.log("    AgentCardRegistry verified!");
-    deploymentInfo.contracts.AgentCardRegistry.verified = true;
-  } catch (error) {
-    if (error.message.includes("Already Verified")) {
-      console.log("   ℹ  Already verified");
-      deploymentInfo.contracts.AgentCardRegistry.verified = true;
-    } else {
-      console.error("    Verification failed:");
-      console.error("   " + error.message);
-      deploymentInfo.contracts.AgentCardRegistry.verificationError = error.message;
-    }
-  }
-
-  // Verify AgentCardVerifyHook
-  console.log("\n [2/3] Verifying AgentCardVerifyHook...");
-  console.log(`   Address: ${hookAddress}`);
-
-  try {
-    await hre.run("verify:verify", {
-      address: hookAddress,
-      constructorArguments: [],
-      contract: "contracts/AgentCardVerifyHook.sol:AgentCardVerifyHook"
-    });
-
-    console.log("    AgentCardVerifyHook verified!");
-    deploymentInfo.contracts.AgentCardVerifyHook.verified = true;
-  } catch (error) {
-    if (error.message.includes("Already Verified")) {
-      console.log("   ℹ  Already verified");
-      deploymentInfo.contracts.AgentCardVerifyHook.verified = true;
-    } else {
-      console.error("    Verification failed:");
-      console.error("   " + error.message);
-      deploymentInfo.contracts.AgentCardVerifyHook.verificationError = error.message;
-    }
-  }
-
-  // Verify Ed25519Verifier
-  console.log("\n [3/3] Verifying Ed25519Verifier...");
-  console.log(`   Address: ${verifierAddress}`);
-
-  try {
-    await hre.run("verify:verify", {
-      address: verifierAddress,
-      constructorArguments: [],
-      contract: "contracts/crypto/Ed25519Verifier.sol:Ed25519Verifier"
-    });
-
-    console.log("    Ed25519Verifier verified!");
-    deploymentInfo.contracts.Ed25519Verifier.verified = true;
-  } catch (error) {
-    if (error.message.includes("Already Verified")) {
-      console.log("   ℹ  Already verified");
-      deploymentInfo.contracts.Ed25519Verifier.verified = true;
-    } else {
-      console.error("    Verification failed:");
-      console.error("   " + error.message);
-      deploymentInfo.contracts.Ed25519Verifier.verificationError = error.message;
-    }
-  }
-
-  // Update deployment file with verification status
-  deploymentInfo.verifiedAt = new Date().toISOString();
-  fs.writeFileSync(latestFilePath, JSON.stringify(deploymentInfo, null, 2));
-
-  // Also update the timestamped file if it exists
-  const timestampedFileName = `${deploymentNetworkName}-agentcard-${deploymentInfo.timestamp}.json`;
-  const timestampedFilePath = path.join(deploymentPath, timestampedFileName);
-  if (fs.existsSync(timestampedFilePath)) {
-    fs.writeFileSync(timestampedFilePath, JSON.stringify(deploymentInfo, null, 2));
-  }
-
-  // Print summary
-  console.log("\n" + "=".repeat(80));
-  console.log(" Verification Complete!");
-  console.log("=".repeat(80));
-
-  const registryVerified = deploymentInfo.contracts.AgentCardRegistry.verified;
-  const hookVerified = deploymentInfo.contracts.AgentCardVerifyHook.verified;
-  const verifierVerified = deploymentInfo.contracts.Ed25519Verifier.verified;
-
-  console.log("\n Summary:");
-  console.log(`   Network:              ${deploymentNetworkName}`);
-  console.log(`   AgentCardRegistry:    ${registryVerified ? ' Verified' : ' Failed'}`);
-  console.log(`   AgentCardVerifyHook:  ${hookVerified ? ' Verified' : ' Failed'}`);
-  console.log(`   Ed25519Verifier:      ${verifierVerified ? ' Verified' : ' Failed'}`);
-
-  if (registryVerified && hookVerified && verifierVerified) {
-    console.log("\n All contracts verified successfully!");
-    console.log("\n Block Explorer URLs:");
-    const explorerUrls = getExplorerUrls(deploymentNetworkName, registryAddress, hookAddress, verifierAddress);
-    console.log(`   Registry:  ${explorerUrls.registry}`);
-    console.log(`   Hook:      ${explorerUrls.hook}`);
-    console.log(`   Verifier:  ${explorerUrls.verifier}`);
-  } else {
-    console.log("\n  Some contracts failed verification");
-    console.log("   Check the errors above and ensure:");
-    console.log("   - Correct API key is configured in .env");
-    console.log("   - Network configuration is correct in hardhat.config.js");
-    console.log("   - Sufficient time has passed since deployment");
-  }
-
-  console.log("\n");
+  if (Object.values(result.contracts).some(({ verified }) => !verified)) process.exitCode = 1;
 }
 
-/**
- * Get block explorer URLs for the verified contracts
- */
-function getExplorerUrls(network, registryAddress, hookAddress, verifierAddress) {
-  const explorers = {
-    'ethereum-mainnet': 'https://etherscan.io/address/',
-    'ethereum-sepolia': 'https://sepolia.etherscan.io/address/',
-    'kaia-mainnet': 'https://kaiascan.io/account/',
-    'kaia-kairos': 'https://kairos.kaiascan.io/account/',
-    'bsc-mainnet': 'https://bscscan.com/address/',
-    'bsc-testnet': 'https://testnet.bscscan.com/address/',
-    'base-mainnet': 'https://basescan.org/address/',
-    'base-sepolia': 'https://sepolia.basescan.org/address/',
-    'arbitrum-mainnet': 'https://arbiscan.io/address/',
-    'arbitrum-sepolia': 'https://sepolia.arbiscan.io/address/',
-    'optimism-mainnet': 'https://optimistic.etherscan.io/address/',
-    'optimism-sepolia': 'https://sepolia-optimistic.etherscan.io/address/'
-  };
-
-  const baseUrl = explorers[network] || 'Unknown explorer';
-
-  return {
-    registry: baseUrl + registryAddress,
-    hook: baseUrl + hookAddress,
-    verifier: baseUrl + verifierAddress
-  };
+try {
+  await main();
+} catch (error) {
+  console.error(`\n Verification failed: ${describeError(error)}`);
+  process.exitCode = 1;
 }
-
-// Execute verification
-main()
-  .then(() => process.exit(0))
-  .catch((error) => {
-    console.error("\n Verification failed:");
-    console.error(error);
-    process.exit(1);
-  });
-
-export default main;

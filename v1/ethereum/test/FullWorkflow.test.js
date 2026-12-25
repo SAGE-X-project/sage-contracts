@@ -1,7 +1,7 @@
 import { expect } from "chai";
 import { parseEther, keccak256, AbiCoder, Wallet, ZeroAddress } from "ethers";
 import { network } from "hardhat";
-import { deployRegistry, newEd25519Key, newSecp256k1Key, signX25519Ownership } from "./helpers/keyProof.js";
+import { deployRegistry, newEd25519Key, newSecp256k1Key } from "./helpers/keyProof.js";
 
 // Initialize ethers from network connection
 const { ethers } = await network.connect();
@@ -26,7 +26,6 @@ describe("Full Workflow Integration", () => {
     const STAKE = parseEther("0.01");
     const ACTIVATION_DELAY = 3600; // 1 hour
     let chainId;
-    let registryAddress;
 
     // Test DIDs
     const validDID1 = "did:sage:ethereum:0x1111111111111111111111111111111111111111";
@@ -63,9 +62,6 @@ describe("Full Workflow Integration", () => {
         return commitHash;
     }
 
-    const createX25519Signature = (signer, x25519Key) =>
-        signX25519Ownership(signer, x25519Key, chainId, registryAddress);
-
     beforeEach(async () => {
         [owner, user1, user2] = await ethers.getSigners();
 
@@ -74,7 +70,6 @@ describe("Full Workflow Integration", () => {
 
         // Deploy contracts
         ({ hook: verifyHook, registry: agentRegistry } = await deployRegistry(ethers));
-        registryAddress = await agentRegistry.getAddress();
     });
 
     describe("I5.1.1: Complete Registration Workflow", () => {
@@ -155,7 +150,7 @@ describe("Full Workflow Integration", () => {
 
             const sig1 = agentKey1.prove(validDID1);
             const sig2 = agentKey2.prove(validDID1);
-            const sig3 = await createX25519Signature(user1, key3);  //  X25519 ownership proof
+            const sig3 = "0x"; // X25519 keys have no proof
 
             const salt = ethers.randomBytes(32);
 
@@ -293,13 +288,12 @@ describe("Full Workflow Integration", () => {
 
             // Add X25519 key
             const x25519Key = ethers.randomBytes(32);
-            const x25519Sig = await createX25519Signature(user1, x25519Key);  //  X25519 ownership proof
 
             await agentRegistry.connect(user1).addKey(
                 agentId,
                 x25519Key,
                 2, // X25519
-                x25519Sig
+                "0x" // X25519 keys have no proof
             );
 
             // Verify: 3 keys of different types

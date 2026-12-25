@@ -489,7 +489,6 @@ Before deploying to mainnet:
 ### Support
 - GitHub Issues: https://github.com/SAGE-X-project/sage/issues
 - Discord: #governance channel
-- Email: governance@sage-project.io
 
 ---
 

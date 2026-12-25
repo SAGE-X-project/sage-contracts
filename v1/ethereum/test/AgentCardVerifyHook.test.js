@@ -4,12 +4,11 @@
  * TDD-based test suite for AgentCardVerifyHook contract
  *
  * Test Coverage:
- * - V2.1: DID Validation (6 tests)
- * - V2.2: Rate Limiting (6 tests)
- * - V2.3: Blacklist/Whitelist (7 tests)
- * - V2.4: Public Key Tracking (3 tests)
- *
- * Total: 22 tests
+ * - V2.1: DID Validation
+ * - V2.2: Rate Limiting
+ * - V2.3: Blacklist/Whitelist
+ * - V2.4: Public Key Tracking
+ * - V2.5: Helper Functions
  *
  * @see contracts/AgentCardVerifyHook.sol
  * @see VERIFICATION_MATRIX.md (Section: AgentCardVerifyHook)
@@ -17,7 +16,7 @@
 
 import { expect } from "chai";
 import { parseEther, keccak256, AbiCoder, Wallet, ZeroAddress } from "ethers";
-import { network } from "hardhat";
+import hre, { network } from "hardhat";
 
 // Initialize ethers from network connection
 const { ethers } = await network.connect();
@@ -31,10 +30,8 @@ describe("AgentCardVerifyHook", function () {
         // Get signers
         [owner, user1, user2, user3, malicious] = await ethers.getSigners();
 
-        // Deploy AgentCardVerifyHook
-        const HookFactory = await ethers.getContractFactory("AgentCardVerifyHook");
-        hook = await HookFactory.deploy();
-        await hook.waitForDeployment();
+        // Deploy AgentCardVerifyHook; `owner` owns it
+        hook = await ethers.deployContract("AgentCardVerifyHook");
 
         // Generate test keys
         validKey1 = ethers.randomBytes(65); // ECDSA key
@@ -43,7 +40,7 @@ describe("AgentCardVerifyHook", function () {
     });
 
     // ============================================================================
-    // V2.1: DID Validation (6 tests)
+    // V2.1: DID Validation
     // ============================================================================
 
     describe("V2.1: DID Validation", function () {
@@ -100,38 +97,35 @@ describe("AgentCardVerifyHook", function () {
 
         /**
          * Test ID: H2.1.4
-         * Verification: Rejects DID shorter than minimum
+         * Verification: Rejects a DID without an identifier and one over 256 bytes (chapter 06 section 1)
          * Priority: P0 Critical
          */
-        it("H2.1.4: Should reject DID shorter than minimum length", async function () {
-            // GIVEN: DID that is too short (valid prefix but too short overall)
-            const invalidDID = "did:sage:short";  // 15 characters, less than 21 required
-            const keys = [validKey1];
+        it("H2.1.4: Should require an identifier and at most 256 bytes", async function () {
+            const prefix = "did:sage:ethereum:";
+            const check = (did) => expect(hook.beforeRegister(did, user1.address, [validKey1]));
 
-            // WHEN: Validate DID
-            // THEN: Should revert with "DID too short"
-            await expect(
-                hook.beforeRegister(invalidDID, user1.address, keys)
-            ).to.be.revertedWith("DID too short");
+            await check(prefix).to.be.revertedWith("DID too short");
+            await check(prefix + "a").to.not.be.revert(ethers);
+            await check(prefix + "a".repeat(256 - prefix.length)).to.not.be.revert(ethers);
+            await check(prefix + "a".repeat(257 - prefix.length)).to.be.revertedWith("DID too long");
+            // The limit counts bytes, not characters
+            await check(prefix + "é".repeat(120)).to.be.revertedWith("DID too long");
         });
 
         /**
          * Test ID: H2.1.5
-         * Verification: Validates chain identifier in DID
-         * Priority: P1 High
+         * Verification: Accepts the canonical form only, which is the one that verifiers look up (section 2)
+         * Priority: P0 Critical
          */
-        it("H2.1.5: Should accept DID with different chain identifiers", async function () {
-            // GIVEN: DIDs with different chain identifiers
-            const did1 = "did:sage:ethereum:0x1234567890123456789012345678901234567890";
-            const did2 = "did:sage:sepolia:0xabcdefabcdefabcdefabcdefabcdefabcdefabcd";
-            const did3 = "did:sage:mainnet:0x9876543210987654321098765432109876543210";
-            const keys = [validKey1];
-
-            // WHEN: Validate DIDs
-            // THEN: All should be accepted
-            await expect(hook.beforeRegister(did1, user1.address, keys)).to.not.be.revert(ethers);
-            await expect(hook.beforeRegister(did2, user2.address, keys)).to.not.be.revert(ethers);
-            await expect(hook.beforeRegister(did3, user3.address, keys)).to.not.be.revert(ethers);
+        it("H2.1.5: Should reject every other spelling of the chain", async function () {
+            const id = "0x1234567890123456789012345678901234567890";
+            const chains = [
+                "eth", "ETHEREUM", "Ethereum", "ethereum ", " ethereum", "ethereum-mainnet", "ethereu", "ethereumx",
+                "sepolia", "mainnet", "solana", "sol", "",
+            ];
+            for (const did of [...chains.map((chain) => `did:sage:${chain}:${id}`), `did:sage:${id}`, "did:sage:ethereum", ""]) {
+                await expect(hook.beforeRegister(did, user1.address, [validKey1]), did).to.be.revertedWith("Invalid DID prefix");
+            }
         });
 
         /**
@@ -150,6 +144,65 @@ describe("AgentCardVerifyHook", function () {
             await expect(
                 hook.beforeRegister(didWithAddress, user1.address, keys)
             ).to.not.be.revert(ethers);
+        });
+
+        /**
+         * Test ID: H2.1.7
+         * Verification: The identifier follows the grammar of chapter 06 section 1, for every byte value
+         * Priority: P0 Critical
+         */
+        describe("H2.1.7: identifier grammar", function () {
+            const prefix = "did:sage:ethereum:";
+            const check = (did) => expect(hook.beforeRegister(did, user1.address, [validKey1]), JSON.stringify(did));
+
+            it("Should accept every character of a segment and no other byte, at any place", async function () {
+                const allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~";
+                // Raw calls, because not every byte is a string of its own
+                const { selector } = hook.interface.getFunction("beforeRegister");
+                const accepts = async (bytes) => {
+                    const args = AbiCoder.defaultAbiCoder().encode(["bytes", "address", "bytes[]"], [bytes, user1.address, []]);
+                    try {
+                        await ethers.provider.call({ to: await hook.getAddress(), data: selector + args.slice(2) });
+                        return true;
+                    } catch (error) {
+                        expect(error.message).to.contain("Invalid DID identifier");
+                        return false;
+                    }
+                };
+                for (let code = 0; code < 256; code++) {
+                    const c = String.fromCharCode(code);
+                    for (const identifier of [`${c}ab`, `a${c}b`, `ab${c}`, c]) {
+                        const between = c === ":" && identifier === "a:b"; // a colon only separates segments
+                        expect(await accepts(Buffer.from(prefix + identifier, "latin1")), `byte ${code} in ${JSON.stringify(identifier)}`)
+                            .to.equal(allowed.includes(c) || between);
+                    }
+                }
+            });
+
+            it("Should accept identifiers of several segments", async function () {
+                for (const identifier of ["0x1111111111111111111111111111111111111111:42", "a:b:c:d", "~:-:.:_", "agent-one"]) {
+                    await check(prefix + identifier).to.not.be.revert(ethers);
+                }
+            });
+
+            it("Should reject an empty segment", async function () {
+                for (const identifier of [":", "::", ":a", "a:", "a::b", "a:b:", "a:b::c"]) {
+                    await check(prefix + identifier).to.be.revertedWith("Invalid DID identifier");
+                }
+            });
+
+            it("Should reject a DID URL and characters outside of the grammar", async function () {
+                const id = "0x1111111111111111111111111111111111111111";
+                for (const tail of ["#key-1", "?x", "/path", "%20", "|", " ", "\n", "\0", "\u00a0", "é", "\u0430"]) {
+                    await check(prefix + id + tail).to.be.revertedWith("Invalid DID identifier");
+                }
+            });
+
+            it("Should check the last byte of the longest DID", async function () {
+                const longest = (last) => prefix + "a".repeat(255 - prefix.length) + last;
+                await check(longest("a")).to.not.be.revert(ethers);
+                for (const last of [":", "#"]) await check(longest(last)).to.be.revertedWith("Invalid DID identifier");
+            });
         });
     });
 
@@ -205,7 +258,7 @@ describe("AgentCardVerifyHook", function () {
 
             for (let i = 0; i < 24; i++) {
                 const keyHash = keccak256(ethers.randomBytes(65));
-                await hook.markKeyUsed(keyHash, user1.address);
+                await hook.connect(owner).markKeyUsed(keyHash, user1.address);
             }
 
             // WHEN: Attempt 25th registration
@@ -254,7 +307,7 @@ describe("AgentCardVerifyHook", function () {
             // WHEN: user1 registers 24 times (using markKeyUsed to update count)
             for (let i = 0; i < 24; i++) {
                 const keyHash = keccak256(ethers.randomBytes(65));
-                await hook.markKeyUsed(keyHash, user1.address);
+                await hook.connect(owner).markKeyUsed(keyHash, user1.address);
             }
 
             // THEN: user2 should still be able to register
@@ -276,18 +329,21 @@ describe("AgentCardVerifyHook", function () {
          * Priority: P1 High
          */
         it("H2.2.6: Should allow whitelisted addresses to bypass rate limit", async function () {
-            // GIVEN: user1 is whitelisted
+            // GIVEN: user1 and user2 have 24 recorded registrations today, and user1 is whitelisted
             await hook.connect(owner).addToWhitelist(user1.address);
-            const keys = [validKey1];
-
-            // WHEN: Register more than 24 times
-            for (let i = 0; i < 30; i++) {
-                const did = `did:sage:ethereum:${i.toString().padStart(42, '0')}`;
-                await hook.beforeRegister(did, user1.address, keys);
+            for (const user of [user1, user2]) {
+                for (let i = 0; i < 24; i++) {
+                    await hook.connect(owner).markKeyUsed(keccak256(ethers.randomBytes(65)), user.address);
+                }
             }
+            const did = "did:sage:ethereum:0x1234567890123456789012345678901234567890";
+            const check = (user) => hook.beforeRegister(did, user.address, [validKey1]);
 
-            // THEN: All should succeed (no rate limit)
-            // This test passes if no error is thrown
+            // THEN: The limit holds for user2 only, and for user1 again without the whitelist
+            await check(user1);
+            await expect(check(user2)).to.be.revertedWith("Rate limit exceeded");
+            await hook.connect(owner).removeFromWhitelist(user1.address);
+            await expect(check(user1)).to.be.revertedWith("Rate limit exceeded");
         });
     });
 
@@ -458,7 +514,7 @@ describe("AgentCardVerifyHook", function () {
 
             // First registration - mark key as used
             await hook.beforeRegister(did1, user1.address, [sharedKey]);
-            await hook.markKeyUsed(keccak256(sharedKey), user1.address);
+            await hook.connect(owner).markKeyUsed(keccak256(sharedKey), user1.address);
 
             // WHEN: Different user tries to use same key
             const did2 = "did:sage:ethereum:user20000000000000000000000000000000000000";
@@ -480,7 +536,7 @@ describe("AgentCardVerifyHook", function () {
             const keyHash = keccak256(key);
 
             // WHEN: Mark key as used by user1
-            await hook.markKeyUsed(keyHash, user1.address);
+            await hook.connect(owner).markKeyUsed(keyHash, user1.address);
 
             // THEN: Key should be mapped to user1
             expect(await hook.keyToOwner(keyHash)).to.equal(user1.address);
@@ -498,7 +554,7 @@ describe("AgentCardVerifyHook", function () {
             const did1 = "did:sage:ethereum:user1first00000000000000000000000000000";
 
             await hook.beforeRegister(did1, user1.address, [key]);
-            await hook.markKeyUsed(keyHash, user1.address);
+            await hook.connect(owner).markKeyUsed(keyHash, user1.address);
 
             // WHEN: Same user tries to register with same key again
             const did2 = "did:sage:ethereum:user1second0000000000000000000000000000";
@@ -521,7 +577,7 @@ describe("AgentCardVerifyHook", function () {
          * Verification: markKeyUsed updates mapping
          * Priority: P0 Critical
          */
-        it("H2.5.1: Should allow marking key as used (test helper)", async function () {
+        it("H2.5.1: Should let the owner of the hook record a key as used", async function () {
             // GIVEN: A new key
             const key = validKey1;
             const keyHash = keccak256(key);
@@ -530,7 +586,7 @@ describe("AgentCardVerifyHook", function () {
             expect(await hook.keyToOwner(keyHash)).to.equal(ZeroAddress);
 
             // WHEN: Mark key as used
-            await hook.markKeyUsed(keyHash, user1.address);
+            await hook.connect(owner).markKeyUsed(keyHash, user1.address);
 
             // THEN: Key should be mapped to owner
             expect(await hook.keyToOwner(keyHash)).to.equal(user1.address);
@@ -542,6 +598,9 @@ describe("AgentCardVerifyHook", function () {
          * Priority: P1 High
          */
         it("H2.5.2: Should have reasonable gas costs for validation", async function () {
+            // A run with --coverage adds code to the contracts, which costs gas
+            if (hre.globalOptions.coverage) this.skip();
+
             // GIVEN: Valid registration data
             const did = "did:sage:ethereum:0x1234567890123456789012345678901234567890";
             const keys = [validKey1];
@@ -557,16 +616,6 @@ describe("AgentCardVerifyHook", function () {
 });
 
 /**
- * Test Summary
- * =============
- * V2.1: DID Validation (6 tests)
- * V2.2: Rate Limiting (6 tests)
- * V2.3: Blacklist/Whitelist (7 tests)
- * V2.4: Public Key Tracking (3 tests)
- * V2.5: Helper Functions (2 tests)
- *
- * Total: 24 tests
- *
  * TDD Methodology:
  * - RED: Tests written first, contract doesn't exist yet
  * - GREEN: Implement contract to make tests pass

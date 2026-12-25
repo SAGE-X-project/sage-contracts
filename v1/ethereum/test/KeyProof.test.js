@@ -6,7 +6,7 @@ import { expect } from "chai";
 import fs from "node:fs";
 import { AbiCoder, concat, getBytes, hexlify, keccak256, parseEther, randomBytes, toBeHex, toUtf8Bytes, Wallet } from "ethers";
 import hre, { network } from "hardhat";
-import { deployRegistry, KeyType, newEd25519Key, newSecp256k1Key, proofDigest, signX25519Ownership } from "./helpers/keyProof.js";
+import { deployRegistry, KeyType, keyId, newEd25519Key, newSecp256k1Key, newX25519Key, proofDigest } from "./helpers/keyProof.js";
 
 const { ethers } = await network.connect();
 const spec = JSON.parse(fs.readFileSync(new URL("./vectors/spec-key-proofs.json", import.meta.url), "utf8"));
@@ -45,10 +45,7 @@ describe("AgentCardRegistry key proofs", function () {
     });
   }
   const entry = (key, did) => ({ type: key.type, publicKey: key.publicKey, proof: key.prove(did) });
-  const x25519 = async (user) => {
-    const publicKey = hexlify(randomBytes(32));
-    return { type: KeyType.X25519, publicKey, proof: await signX25519Ownership(user, publicKey, chainId, registryAddress) };
-  };
+  const idOf = (agentId, key) => keyId(agentId, key.type, key.publicKey);
   const registered = async (user, did, entries) => {
     await register(user, did, entries);
     return registry.didToAgentId(did);
@@ -201,7 +198,7 @@ describe("AgentCardRegistry key proofs", function () {
         .to.be.revertedWith("Invalid Ed25519 key length");
     });
 
-    it("refuses a small-order key, for which a proof is easy to forge", async function () {
+    it("refuses a small-order key", async function () {
       const neutral = `0x01${"00".repeat(31)}`;
       await expectRefused(refusedEntry(1, neutral, () => concat([neutral, `0x${"00".repeat(32)}`])), reason);
     });
@@ -235,15 +232,15 @@ describe("AgentCardRegistry key proofs", function () {
 
   describe("revokeKey", function () {
     it("refuses a key of another agent and leaves that key untouched", async function () {
-      const [victim, a, b] = [newEd25519Key(), newSecp256k1Key(), newSecp256k1Key()];
-      const victimId = await registered(user1, DID1, [entry(victim, DID1)]);
-      const attackerId = await registered(user2, DID2, [entry(a, DID2), entry(b, DID2)]);
-      const victimHash = keccak256(victim.publicKey);
+      const [foreign, a, b] = [newEd25519Key(), newSecp256k1Key(), newSecp256k1Key()];
+      const otherId = await registered(user1, DID1, [entry(foreign, DID1)]);
+      const agentId = await registered(user2, DID2, [entry(a, DID2), entry(b, DID2)]);
+      const foreignHash = keccak256(foreign.publicKey);
 
-      await expect(registry.connect(user2).revokeKey(attackerId, victimHash)).to.be.revertedWith("Key not listed by agent");
-      expect((await registry.getKey(victimHash)).verified).to.equal(true);
-      expect((await registry.getAgent(victimId)).keyHashes).to.deep.equal([victimHash]);
-      expect((await registry.getAgent(attackerId)).keyHashes.length).to.equal(2);
+      await expect(registry.connect(user2).revokeKey(agentId, foreignHash)).to.be.revertedWith("Key not listed by agent");
+      expect((await registry.getKey(foreignHash)).verified).to.equal(true);
+      expect((await registry.getAgent(otherId)).keyHashes).to.deep.equal([foreignHash]);
+      expect((await registry.getAgent(agentId)).keyHashes.length).to.equal(2);
     });
 
     it("refuses an unknown key and a key that was already revoked", async function () {
@@ -257,13 +254,13 @@ describe("AgentCardRegistry key proofs", function () {
     });
 
     it("clears kemPublicKey only when the KEM key itself is revoked", async function () {
-      const kem = await x25519(user1);
+      const kem = newX25519Key();
       const [a, b] = [newSecp256k1Key(), newEd25519Key()];
       const agentId = await registered(user1, DID1, [entry(a, DID1), entry(b, DID1), kem]);
 
       await registry.connect(user1).revokeKey(agentId, keccak256(b.publicKey));
       expect(await registry.getKEMKey(agentId)).to.equal(kem.publicKey);
-      await registry.connect(user1).revokeKey(agentId, keccak256(kem.publicKey));
+      await registry.connect(user1).revokeKey(agentId, idOf(agentId, kem));
       expect(await registry.getKEMKey(agentId)).to.equal("0x");
       expect((await registry.getAgent(agentId)).keyHashes).to.deep.equal([keccak256(a.publicKey)]);
     });
@@ -273,14 +270,14 @@ describe("AgentCardRegistry key proofs", function () {
     // Verifiers select the first eligible key in registry order (chapter 06 section 3.1), so removing one key
     // must not reorder the others.
     const listed = async (agentId) => [...(await registry.getAgent(agentId)).keyHashes];
-    const hashesOf = (keys) => keys.map((k) => keccak256(k.publicKey));
+    const hashesOf = (agentId, keys) => keys.map((k) => idOf(agentId, k));
 
     it("survives a KEM key rotation", async function () {
-      const [kem, next] = [await x25519(user1), await x25519(user1)];
+      const [kem, next] = [newX25519Key(), newX25519Key()];
       const [first, second] = [newSecp256k1Key(), newSecp256k1Key()];
       const agentId = await registered(user1, DID1, [kem, entry(first, DID1), entry(second, DID1)]);
       await registry.connect(user1).updateKEMKey(agentId, next.publicKey, next.proof);
-      expect(await listed(agentId)).to.deep.equal(hashesOf([first, second, next]));
+      expect(await listed(agentId)).to.deep.equal(hashesOf(agentId, [first, second, next]));
     });
 
     it("survives the revocation of any key", async function () {
@@ -289,7 +286,7 @@ describe("AgentCardRegistry key proofs", function () {
       for (let removed = 0; removed < keys.length; removed++) {
         const snapshot = await ethers.provider.send("evm_snapshot");
         await registry.connect(user1).revokeKey(agentId, keccak256(keys[removed].publicKey));
-        expect(await listed(agentId)).to.deep.equal(hashesOf(keys.filter((_, i) => i !== removed)));
+        expect(await listed(agentId)).to.deep.equal(hashesOf(agentId, keys.filter((_, i) => i !== removed)));
         await ethers.provider.send("evm_revert", [snapshot]);
       }
     });
@@ -297,9 +294,9 @@ describe("AgentCardRegistry key proofs", function () {
 
   describe("access and events", function () {
     it("names the agent and the key in every key event", async function () {
-      const [a, b, kem, next] = [newSecp256k1Key(), newEd25519Key(), await x25519(user1), await x25519(user1)];
-      const [aHash, bHash, kemHash, nextHash] = [a, b, kem, next].map((k) => keccak256(k.publicKey));
+      const [a, b, kem, next] = [newSecp256k1Key(), newEd25519Key(), newX25519Key(), newX25519Key()];
       const agentId = await registered(user1, DID1, [entry(a, DID1), kem]);
+      const [aHash, bHash, kemHash, nextHash] = [a, b, kem, next].map((k) => idOf(agentId, k));
       const anyTime = () => true;
       await expect(registry.connect(user1).addKey(agentId, b.publicKey, b.type, b.prove(DID1)))
         .to.emit(registry, "KeyAdded").withArgs(agentId, bHash, KeyType.Ed25519, anyTime);
@@ -311,10 +308,10 @@ describe("AgentCardRegistry key proofs", function () {
         .to.emit(registry, "KeyRevoked").withArgs(agentId, aHash, anyTime);
     });
 
-    it("refuses key changes by strangers and while paused, and allows an approved operator", async function () {
+    it("refuses key changes by strangers, allows an approved operator, and while paused allows revokeKey only", async function () {
       const [a, b] = [newSecp256k1Key(), newEd25519Key()];
       const agentId = await registered(user1, DID1, [entry(a, DID1)]);
-      const kem = await x25519(user2); // user2 signs, because the message names the sender
+      const kem = newX25519Key();
       const changes = [
         () => registry.connect(user2).addKey(agentId, b.publicKey, b.type, b.prove(DID1)),
         () => registry.connect(user2).updateKEMKey(agentId, kem.publicKey, kem.proof),
@@ -324,22 +321,63 @@ describe("AgentCardRegistry key proofs", function () {
 
       await registry.connect(user1).setApprovalForAgent(agentId, user2.address, true);
       await registry.connect(owner).pause();
-      for (const change of changes) await expect(change()).to.be.revertedWithCustomError(registry, "EnforcedPause");
+      const [add, replaceKem, revoke] = changes;
+      for (const change of [add, replaceKem]) await expect(change()).to.be.revertedWithCustomError(registry, "EnforcedPause");
+      await expect(revoke()).to.be.revertedWith("Cannot revoke last key");
 
       await registry.connect(owner).unpause();
       for (const change of changes) await change();
       expect(await registry.getKEMKey(agentId)).to.equal(kem.publicKey);
-      expect((await registry.getAgent(agentId)).keyHashes).to.deep.equal([b, kem].map((k) => keccak256(k.publicKey)));
+      expect((await registry.getAgent(agentId)).keyHashes).to.deep.equal([b, kem].map((k) => idOf(agentId, k)));
     });
 
     it("refuses one 32-byte value as two key types", async function () {
       const key = newEd25519Key();
-      const asKem = {
-        type: KeyType.X25519, publicKey: key.publicKey,
-        proof: await signX25519Ownership(user1, key.publicKey, chainId, registryAddress),
-      };
+      const asKem = newX25519Key(key.publicKey);
       await expect(register(user1, DID1, [entry(key, DID1), asKem])).to.be.revertedWith("Public key already used");
       await expect(register(user1, DID1, [asKem, entry(key, DID1)])).to.be.revertedWith("Public key already used");
+    });
+  });
+
+  it("registers a DID in its canonical form only", async function () {
+    for (const did of [DID1.replace("ethereum", "eth"), DID1.replace("ethereum", "ETHEREUM"), "did:sage:solana:abc"]) {
+      await expect(register(user2, did, [entry(newSecp256k1Key(), did)])).to.be.revertedWith("Invalid DID prefix");
+      expect(await registry.didToAgentId(did)).to.equal("0x" + "0".repeat(64));
+    }
+    await expect(register(user2, "did:sage:ethereum:", [newX25519Key()])).to.be.revertedWith("DID too short");
+    await expect(register(user2, DID1.padEnd(257, "0"), [newX25519Key()])).to.be.revertedWith("DID too long");
+    for (const did of [`${DID1}#key-1`, `${DID1}:`, `${DID1} `]) {
+      await expect(register(user2, did, [entry(newSecp256k1Key(), did)])).to.be.revertedWith("Invalid DID identifier");
+    }
+    const agentId = await registered(user1, DID1, [entry(newSecp256k1Key(), DID1)]);
+    expect((await registry.getAgent(agentId)).owner).to.equal(user1.address);
+  });
+
+  describe("X25519", function () {
+    const kemEntry = async (agentId, key) => registry.getKey(idOf(agentId, key));
+
+    it("is listed without a proof by registration, addKey and updateKEMKey", async function () {
+      const [first, second, third] = [newX25519Key(), newX25519Key(), newX25519Key()];
+      const agentId = await registered(user1, DID1, [entry(newSecp256k1Key(), DID1), first]);
+      await registry.connect(user1).addKey(agentId, second.publicKey, second.type, "0x");
+      await registry.connect(user1).updateKEMKey(agentId, third.publicKey, "0x");
+      expect(await registry.getKEMKey(agentId)).to.equal(third.publicKey);
+      for (const key of [first, second, third]) {
+        const listed = await kemEntry(agentId, key);
+        expect([listed.keyData, listed.signature, listed.keyType]).to.deep.equal([key.publicKey, "0x", BigInt(KeyType.X25519)]);
+      }
+    });
+
+    it("is refused with any bytes in the place of a proof", async function () {
+      const kem = newX25519Key();
+      const eip191 = await user1.signMessage(getBytes(kem.publicKey));
+      const agentId = await registered(user1, DID1, [entry(newSecp256k1Key(), DID1)]);
+      for (const proof of [eip191, "0x00", hexlify(randomBytes(64)), newEd25519Key().prove(DID1)]) {
+        await expect(register(user2, DID2, [{ ...kem, proof }])).to.be.revertedWith("X25519 key takes no proof");
+        await expect(registry.connect(user1).addKey(agentId, kem.publicKey, kem.type, proof)).to.be.revertedWith("X25519 key takes no proof");
+        await expect(registry.connect(user1).updateKEMKey(agentId, kem.publicKey, proof)).to.be.revertedWith("X25519 key takes no proof");
+      }
+      expect(await registry.getKEMKey(agentId)).to.equal("0x");
     });
   });
 
@@ -348,71 +386,64 @@ describe("AgentCardRegistry key proofs", function () {
     const hashes = async (agentId) => [...(await registry.getAgent(agentId)).keyHashes];
 
     it("lists the new key and removes the key it replaces", async function () {
-      const [sign, first, second] = [newSecp256k1Key(), await x25519(user1), await x25519(user1)];
+      const [sign, first, second] = [newSecp256k1Key(), newX25519Key(), newX25519Key()];
       const agentId = await registered(user1, DID1, [entry(sign, DID1), first]);
       await expect(update(user1, agentId, second)).to.emit(registry, "KeyRevoked");
 
       expect(await registry.getKEMKey(agentId)).to.equal(second.publicKey);
-      expect(await hashes(agentId)).to.deep.equal([sign, second].map((k) => keccak256(k.publicKey)));
-      expect((await registry.getKey(keccak256(second.publicKey))).verified).to.equal(true);
-      expect((await registry.getKey(keccak256(first.publicKey))).verified).to.equal(false);
+      expect(await hashes(agentId)).to.deep.equal([sign, second].map((k) => idOf(agentId, k)));
+      expect((await registry.getKey(idOf(agentId, second))).verified).to.equal(true);
+      expect((await registry.getKey(idOf(agentId, first))).verified).to.equal(false);
 
       // Revoking the new key must not bring the replaced key back.
-      await registry.connect(user1).revokeKey(agentId, keccak256(second.publicKey));
+      await registry.connect(user1).revokeKey(agentId, idOf(agentId, second));
       expect(await registry.getKEMKey(agentId)).to.equal("0x");
       expect(await hashes(agentId)).to.deep.equal([keccak256(sign.publicKey)]);
       await expect(update(user1, agentId, first)).to.be.revertedWith("Key already used");
     });
 
-    it("refuses a key without the signature of the sender", async function () {
-      const kem = await x25519(user1);
+    it("refuses a key that does not have 32 bytes", async function () {
+      const kem = newX25519Key();
       const agentId = await registered(user1, DID1, [entry(newSecp256k1Key(), DID1), kem]);
-      const publicKey = hexlify(randomBytes(32));
-      const proofs = [
-        await signX25519Ownership(user2, publicKey, chainId, registryAddress), // another account
-        kem.proof, // the sender, for another key
-        await signX25519Ownership(user1, publicKey, chainId + 1n, registryAddress), // another chain
-      ];
-      for (const proof of proofs) {
-        await expect(update(user1, agentId, { publicKey, proof })).to.be.revertedWith("Invalid X25519 ownership proof");
+      for (const size of [0, 31, 33]) {
+        await expect(update(user1, agentId, newX25519Key(hexlify(randomBytes(size))))).to.be.revertedWith("Invalid X25519 key length");
       }
       expect(await registry.getKEMKey(agentId)).to.equal(kem.publicKey);
     });
 
     it("rotates the only key of an agent", async function () {
-      const [kem, next] = [await x25519(user1), await x25519(user1)];
+      const [kem, next] = [newX25519Key(), newX25519Key()];
       const agentId = await registered(user1, DID1, [kem]);
       await update(user1, agentId, next);
       expect(await registry.getKEMKey(agentId)).to.equal(next.publicKey);
-      expect(await hashes(agentId)).to.deep.equal([keccak256(next.publicKey)]);
+      expect(await hashes(agentId)).to.deep.equal([idOf(agentId, next)]);
     });
 
     it("sets the first KEM key of an agent that has none", async function () {
-      const [sign, kem] = [newSecp256k1Key(), await x25519(user1)];
+      const [sign, kem] = [newSecp256k1Key(), newX25519Key()];
       const agentId = await registered(user1, DID1, [entry(sign, DID1)]);
       await update(user1, agentId, kem);
       expect(await registry.getKEMKey(agentId)).to.equal(kem.publicKey);
-      expect(await hashes(agentId)).to.deep.equal([sign, kem].map((k) => keccak256(k.publicKey)));
+      expect(await hashes(agentId)).to.deep.equal([sign, kem].map((k) => idOf(agentId, k)));
     });
 
     it("selects an X25519 key that the agent already lists", async function () {
-      const [sign, first, second] = [newSecp256k1Key(), await x25519(user1), await x25519(user1)];
+      const [sign, first, second] = [newSecp256k1Key(), newX25519Key(), newX25519Key()];
       const agentId = await registered(user1, DID1, [entry(sign, DID1), first]);
       await registry.connect(user1).addKey(agentId, second.publicKey, 2, second.proof);
       expect(await registry.getKEMKey(agentId)).to.equal(first.publicKey);
       await update(user1, agentId, second);
       await update(user1, agentId, second); // repeating the current key does not change the list
       expect(await registry.getKEMKey(agentId)).to.equal(second.publicKey);
-      expect(await hashes(agentId)).to.deep.equal([sign, second].map((k) => keccak256(k.publicKey)));
+      expect(await hashes(agentId)).to.deep.equal([sign, second].map((k) => idOf(agentId, k)));
     });
 
-    it("refuses a signing key and a key of another agent", async function () {
-      const [ed, kem1, kem2] = [newEd25519Key(), await x25519(user1), await x25519(user2)];
+    it("refuses a signing key of this or of another agent", async function () {
+      const [ed, otherEd, kem1] = [newEd25519Key(), newEd25519Key(), newX25519Key()];
       const agentId = await registered(user1, DID1, [entry(ed, DID1), kem1]);
-      await registered(user2, DID2, [entry(newSecp256k1Key(), DID2), kem2]);
-      const asKem = async (publicKey) => ({ publicKey, proof: await signX25519Ownership(user1, publicKey, chainId, registryAddress) });
-      await expect(update(user1, agentId, await asKem(ed.publicKey))).to.be.revertedWith("Not an X25519 key");
-      await expect(update(user1, agentId, await asKem(kem2.publicKey))).to.be.revertedWith("Key already used");
+      await registered(user2, DID2, [entry(otherEd, DID2)]);
+      await expect(update(user1, agentId, newX25519Key(ed.publicKey))).to.be.revertedWith("Key already used");
+      await expect(update(user1, agentId, newX25519Key(otherEd.publicKey))).to.be.revertedWith("Key already used");
       expect(await registry.getKEMKey(agentId)).to.equal(kem1.publicKey);
       expect((await hashes(agentId)).length).to.equal(2);
     });
@@ -420,16 +451,16 @@ describe("AgentCardRegistry key proofs", function () {
     it("rotates at the key limit but does not exceed it", async function () {
       const full = async (did, user, withKem) => {
         const keys = Array.from({ length: withKem ? 9 : 10 }, () => entry(newSecp256k1Key(), did));
-        return registered(user, did, withKem ? [...keys, await x25519(user)] : keys);
+        return registered(user, did, withKem ? [...keys, newX25519Key()] : keys);
       };
       const withKem = await full(DID1, user1, true);
-      const next = await x25519(user1);
+      const next = newX25519Key();
       await update(user1, withKem, next);
       expect((await hashes(withKem)).length).to.equal(10);
       expect(await registry.getKEMKey(withKem)).to.equal(next.publicKey);
 
       const withoutKem = await full(DID2, user2, false);
-      await expect(update(user2, withoutKem, await x25519(user2))).to.be.revertedWith("Max keys reached");
+      await expect(update(user2, withoutKem, newX25519Key())).to.be.revertedWith("Max keys reached");
     });
   });
 });

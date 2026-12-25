@@ -77,14 +77,14 @@ npm run clean:bindings
 ---
 
 #### `npm run clean:deployments`
-**Description**: Remove deployment JSON files
+**Description**: Remove the deployment records of the local node
 
 **Removes**:
-- All `*.json` files in `deployments/` directory
+- `localhost-*.json` in `deployments/`, also the record of a deployment that did not finish
 
 **Preserves**:
-- `example.json` - Example deployment file
 - `*-latest.json` - Latest deployment records
+- The records of all other networks. Such a record can be the only place with the address of a deployed contract
 - `*.md` - Documentation files
 
 **Usage**:
@@ -94,8 +94,7 @@ npm run clean:deployments
 
 **When to use**:
 - Before fresh deployment testing
-- To clean up old deployment records
-- When switching networks
+- To clean up old records of the local node
 
 ---
 
