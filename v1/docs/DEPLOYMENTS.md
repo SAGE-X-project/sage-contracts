@@ -115,20 +115,35 @@ one, so register there with a new DID and new keys.
   verification refuses another input. See
   [`ethereum/README.md`](../ethereum/README.md#deployment).
 
-Measured with Hardhat (solc 0.8.20, shanghai, 200 optimizer runs):
+Runtime sizes (solc 0.8.20, shanghai, 200 optimizer runs):
 
-| Item | Value | Limit |
+| Contract | Size | Limit |
 |---|---|---|
-| `AgentCardRegistry` / `AgentCardVerifyHook` runtime size | 23,041 / 3,776 bytes | 24,576 (EIP-170) |
-| `Ed25519Verifier` runtime size | 9,247 bytes | 24,576 (EIP-170) |
-| Deployment, registry / verifier / hook | about 5.17M / 2.05M / 0.90M gas | 16,777,216 (EIP-7825) |
-| `commitRegistration`, first of an account / `withdrawDeposit` | about 144,000 / 42,000 gas | same |
-| Registration with 1 secp256k1 key, DID of 60 / 256 bytes | about 0.84M / 1.05M gas | same |
-| Registration with 1 Ed25519 key | about 1.25M gas | same |
-| Registration with 10 Ed25519 keys (the maximum) | about 8.35M gas | same |
-| `addKey`, secp256k1 / Ed25519 | about 0.38M / 0.84M gas | same |
-| `updateKEMKey` that replaces a key | about 0.22M gas | same |
-| `activateAgent` / first `deactivateAgentByHash` / `closeAgent` | about 70,000 / 63,000 / 73,000 gas | same |
+| `AgentCardRegistry` / `AgentCardVerifyHook` | 23,041 / 3,776 bytes | 24,576 (EIP-170) |
+| `Ed25519Verifier` | 9,247 bytes | 24,576 (EIP-170) |
+
+Gas depends on the rules of the network. Amsterdam, in force on Sepolia since
+2026-10-06, charges much more for new state (EIP-8037):
+
+| Transaction | Before Amsterdam | Amsterdam |
+|---|---|---|
+| Deployment, registry / verifier / hook | about 5.17M / 2.05M / 0.90M | about 36.4M / 14.5M / 6.2M |
+| `commitRegistration`, first of an account / `withdrawDeposit` | about 144,000 / 42,000 | about 584,000 / 62,000 |
+| Registration with 1 secp256k1 key, DID of 60 / 256 bytes | about 0.85M / 1.09M | about 3.6M / 4.4M |
+| Registration with 1 Ed25519 key | about 1.31M | about 3.9M |
+| Registration with 10 Ed25519 keys (the maximum) | about 8.42M | about 18.9M |
+| `addKey`, secp256k1 / Ed25519 | about 0.39M / 0.84M | about 1.4M / 1.7M |
+| `updateKEMKey` that replaces a key | about 0.22M | about 0.77M |
+| `activateAgent` / first `deactivateAgentByHash` / `closeAgent` | about 70,000 / 63,000 / 73,000 | about 166,000 / 160,000 / 172,000 |
+
+Measured with anvil 1.11.0 (`--hardfork osaka` and `--hardfork amsterdam`) for an
+agent with a short name and description and without capabilities. Longer texts
+add to a registration. Nodes of Sepolia estimated 57.5M gas for the three
+deployments on 2026-12-31, anvil used 57.1M.
+
+Before Amsterdam a transaction can use at most 16,777,216 gas (EIP-7825). Since
+Amsterdam this limit does not count the gas for new state, so the deployment of
+the registry and a registration with 10 keys fit into one transaction.
 
 **Keys that the contract refuses and the Go core accepts.** `Ed25519Verifier`
 gives the same verdict as the Go core except for 20 public keys, which it
