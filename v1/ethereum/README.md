@@ -448,23 +448,41 @@ npm run clean:deep        # Clean + remove node_modules
 
 ## Gas Costs
 
-Approximate gas costs, measured with Hardhat:
+Approximate gas costs, measured with anvil. Amsterdam, in force on Ethereum Sepolia since 2026-10-06, charges much more
+for new state (EIP-8037), so look at the column for the rules of your network:
 
-| Operation | Gas Used | Description |
-|-----------|----------|-------------|
-| Deploy Hook | ~899,000 | AgentCardVerifyHook deployment |
-| Deploy Ed25519Verifier | ~2,052,000 | Ed25519Verifier deployment |
-| Deploy Registry | ~5,148,000 | AgentCardRegistry deployment |
-| Commit Registration | ~144,000 | Phase 1 commitment, first of an account |
-| Withdraw Deposit | ~42,000 | Return the deposit and end the commitment |
-| Reveal Registration | ~836,000 | Phase 2 reveal (1 secp256k1 key); ~1,253,000 with 1 Ed25519 key |
-| Add Key | ~382,000 | Add a secp256k1 key; ~838,000 for an Ed25519 key |
-| Revoke Key | ~64,000 | Revoke a key |
-| Update Agent | ~55,000 | Update endpoint/capabilities |
-| Deactivate Agent | ~63,000 | Deactivate agent |
-| Close Agent | ~73,000 | End an inactive agent and return its stake |
+| Operation | Before Amsterdam | Amsterdam | Description |
+|-----------|----------|----------|-------------|
+| Deploy Hook | ~899,000 | ~6,165,000 | AgentCardVerifyHook deployment |
+| Deploy Ed25519Verifier | ~2,052,000 | ~14,507,000 | Ed25519Verifier deployment |
+| Deploy Registry | ~5,166,000 | ~36,411,000 | AgentCardRegistry deployment |
+| Commit Registration | ~144,000 | ~584,000 | Phase 1 commitment, first of an account |
+| Withdraw Deposit | ~42,000 | ~62,000 | Return the deposit and end the commitment |
+| Reveal Registration | ~850,000 | ~3,580,000 | Phase 2 reveal with 1 secp256k1 key |
+| Reveal Registration | ~1,310,000 | ~3,860,000 | Phase 2 reveal with 1 Ed25519 key |
+| Add Key | ~390,000 | ~1,446,000 | Add a secp256k1 key |
+| Add Key | ~838,000 | ~1,733,000 | Add an Ed25519 key |
+| Revoke Key | ~68,000 | ~105,000 | Revoke a key |
+| Update Agent | ~53,000 | ~68,000 | Update endpoint/capabilities |
+| Activate Agent | ~70,000 | ~166,000 | Activate an agent after the delay |
+| Deactivate Agent | ~63,000 | ~160,000 | Deactivate agent |
+| Close Agent | ~73,000 | ~172,000 | End an inactive agent and return its stake |
 
-**Total deployment cost**: ~8,100,000 gas
+**Total deployment cost**: ~8,100,000 gas before Amsterdam, ~57,100,000 gas under its rules. `deploy-agentcard.js` adds a
+fifth to each estimate, and a node takes a transaction only if the account can pay for that limit. If the balance runs out
+after the first contract, the record stays incomplete and the script refuses to start again. So send enough ether first: at a
+gas price of 1 gwei the deployment costs about 0.06 ETH, and 0.1 ETH is enough to finish it.
+
+To try a deployment with the rules of Sepolia on your computer, run anvil 1.11.0 instead of `npm run node`:
+
+```bash
+# Terminal 1
+anvil --hardfork amsterdam --gas-limit 200000000
+
+# Terminal 2
+npm run deploy:localhost
+npm run test:deployed
+```
 
 ## ERC-8004 Compliance
 
